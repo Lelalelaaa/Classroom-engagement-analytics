@@ -14,12 +14,12 @@ export default function RecordingPicker({ fileName, onPick }: Props) {
     <div className="flex items-center gap-3 flex-wrap">
       <button
         onClick={() => inputRef.current?.click()}
-        className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-sm font-medium transition-colors"
+        className="flex items-center gap-2 px-4 py-2 bg-accent hover:opacity-90 text-white rounded text-sm font-medium transition-opacity"
       >
         <FileVideo className="w-4 h-4" />
         {fileName ? 'Choose a different file' : 'Choose video file'}
       </button>
-      {fileName && <span className="text-sm text-gray-400 truncate max-w-xs">{fileName}</span>}
+      {fileName && <span className="text-sm text-ink-soft truncate max-w-xs">{fileName}</span>}
       <input
         ref={inputRef}
         type="file"

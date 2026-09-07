@@ -124,36 +124,36 @@ export default function ReviewPage() {
   }
 
   return (
-    <main className="min-h-screen bg-gray-950 text-white">
-      <header className="border-b border-gray-800 px-6 py-4 flex items-center gap-4">
-        <Link href="/" className="text-gray-400 hover:text-white transition-colors">
+    <main className="min-h-screen bg-ground text-ink">
+      <header className="border-b border-rule bg-surface px-6 py-4 flex items-center gap-4">
+        <Link href="/" className="text-ink-faint hover:text-ink transition-colors">
           <ArrowLeft className="w-5 h-5" />
         </Link>
-        <h1 className="text-lg font-bold">Review a lesson recording</h1>
+        <h1 className="font-display font-semibold text-lg">Review a lesson recording</h1>
       </header>
 
       <div className="p-6 max-w-5xl mx-auto space-y-6">
-        <section className="bg-gray-900 border border-gray-800 rounded-2xl p-6 space-y-4">
-          <p className="text-sm text-gray-400">
+        <section className="bg-surface border border-rule rounded p-6 space-y-4 shadow-card">
+          <p className="text-sm text-ink-soft">
             Pick the recording we sent you. It stays on your computer — nothing is uploaded when you play it.
             Watch each 5-minute stretch and say how engaged the class was. When you are done, download the
             ratings and send them back, or submit them straight to the team.
           </p>
           <RecordingPicker fileName={file?.name} onPick={handlePick} />
           <div>
-            <label className="text-xs text-gray-500 uppercase tracking-widest">Lesson name</label>
+            <label className="font-mono text-xs text-ink-faint uppercase tracking-widest">Lesson name</label>
             <input
               value={sessionId}
               onChange={(e) => setSessionId(e.target.value)}
               placeholder="e.g. 5B Math, 17 Sept"
-              className="mt-1 w-full max-w-sm bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
+              className="mt-1 w-full max-w-sm bg-panel border border-rule rounded px-3 py-2 text-sm focus:outline-none focus:border-accent"
             />
           </div>
         </section>
 
         {videoUrl && (
           <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-gray-900 border border-gray-800 rounded-2xl overflow-hidden">
+            <div className="bg-surface border border-rule rounded overflow-hidden">
               <video
                 ref={videoRef}
                 src={videoUrl}
@@ -162,12 +162,12 @@ export default function ReviewPage() {
                 onTimeUpdate={handleTimeUpdate}
                 className="w-full bg-black"
               />
-              <p className="text-xs text-gray-500 px-4 py-3">
+              <p className="text-xs text-ink-faint px-4 py-3">
                 Playback is kept inside the current 5-minute segment. Use Next segment to move on.
               </p>
             </div>
 
-            <div className="bg-gray-900 border border-gray-800 rounded-2xl p-6">
+            <div className="bg-surface border border-rule rounded p-6">
               {segmentCount > 0 && reviews.length === segmentCount ? (
                 <SegmentRater
                   index={index}
@@ -182,39 +182,39 @@ export default function ReviewPage() {
                   onNext={() => setIndex((i) => Math.min(segmentCount - 1, i + 1))}
                 />
               ) : (
-                <p className="text-sm text-gray-500">Loading the recording…</p>
+                <p className="text-sm text-ink-faint">Loading the recording…</p>
               )}
             </div>
           </section>
         )}
 
         {videoUrl && (
-          <section className="bg-gray-900 border border-gray-800 rounded-2xl p-6 flex items-center justify-between flex-wrap gap-4">
-            <p className="text-sm text-gray-400">
+          <section className="bg-surface border border-rule rounded p-6 flex items-center justify-between flex-wrap gap-4">
+            <p className="text-sm text-ink-soft">
               {ratedCount} of {segmentCount} segments rated
             </p>
             <div className="flex items-center gap-3 flex-wrap">
               <button
                 onClick={downloadCsv}
                 disabled={ratedCount === 0}
-                className="flex items-center gap-2 px-4 py-2 bg-gray-800 hover:bg-gray-700 rounded-lg text-sm font-medium disabled:opacity-40 transition-colors"
+                className="flex items-center gap-2 px-4 py-2 bg-panel hover:bg-rule rounded text-sm font-medium disabled:opacity-40 transition-colors"
               >
                 <Download className="w-4 h-4" /> Download ratings
               </button>
               <button
                 onClick={submitToTeam}
                 disabled={ratedCount === 0 || submit.kind === 'sending'}
-                className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-sm font-medium disabled:opacity-40 transition-colors"
+                className="flex items-center gap-2 px-4 py-2 bg-accent hover:opacity-90 text-white rounded text-sm font-medium disabled:opacity-40 transition-opacity"
               >
                 {submit.kind === 'done' ? <Check className="w-4 h-4" /> : <Upload className="w-4 h-4" />}
                 {submit.kind === 'sending' ? 'Sending…' : submit.kind === 'done' ? 'Submitted' : 'Submit to team'}
               </button>
             </div>
             {submit.kind === 'done' && (
-              <p className="w-full text-xs text-green-400">Saved to {submit.saved} on the server.</p>
+              <p className="w-full text-xs text-focused">Saved to {submit.saved} on the server.</p>
             )}
             {submit.kind === 'error' && (
-              <p className="w-full text-xs text-red-400">
+              <p className="w-full text-xs text-away">
                 {submit.message}. Your ratings are safe — use Download ratings and send the file instead.
               </p>
             )}

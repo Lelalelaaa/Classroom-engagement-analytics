@@ -9,17 +9,36 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        reli: {
-          '50':  '#eef2ff',
-          '100': '#e0e7ff',
-          '500': '#6366f1',
-          '600': '#4f46e5',
-          '700': '#4338ca',
-          '900': '#1e1b4b',
+        ground:  'var(--ground)',
+        surface: 'var(--surface)',
+        panel:   'var(--panel)',
+        rule:    'var(--rule)',
+        ink: {
+          DEFAULT: 'var(--ink)',
+          soft:    'var(--ink-soft)',
+          faint:   'var(--ink-faint)',
+        },
+        accent: 'var(--accent)',
+        focused: {
+          DEFAULT: 'var(--accent)',
+          wash:    'var(--accent-wash)',
+        },
+        working: {
+          DEFAULT: 'var(--hold)',
+          wash:    'var(--hold-wash)',
+        },
+        away: {
+          DEFAULT: 'var(--bad)',
+          wash:    'var(--bad-wash)',
         },
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', 'sans-serif'],
+        display: ['var(--font-display)', 'system-ui', 'sans-serif'],
+        sans:    ['var(--font-sans)', 'system-ui', 'sans-serif'],
+        mono:    ['var(--font-mono)', 'ui-monospace', 'monospace'],
+      },
+      boxShadow: {
+        card: 'var(--shadow)',
       },
     },
   },

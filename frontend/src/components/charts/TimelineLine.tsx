@@ -12,14 +12,13 @@ interface Props { data: TimelineDataPoint[] }
 export function TimelineLine({ data }: Props) {
   if (data.length === 0) {
     return (
-      <div className="h-44 flex items-center justify-center text-gray-600 text-sm">
-        Timeline will appear here...
+      <div className="h-44 flex items-center justify-center text-ink-faint text-sm">
+        No readings yet.
       </div>
     );
   }
 
-  const isLiveMetrics = (d: TimelineDataPoint): d is LiveMetrics =>
-    'class_engagement' in d;
+  const isLiveMetrics = (d: TimelineDataPoint): d is LiveMetrics => 'class_engagement' in d;
 
   const chartData = data.map((m, i) => ({
     index:      i,
@@ -29,18 +28,18 @@ export function TimelineLine({ data }: Props) {
   return (
     <ResponsiveContainer width="100%" height={180}>
       <LineChart data={chartData}>
-        <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
+        <CartesianGrid strokeDasharray="3 3" stroke="var(--rule)" />
         <XAxis dataKey="index" hide />
-        <YAxis domain={[0, 100]} stroke="#4b5563" tick={{ fill: '#6b7280', fontSize: 11 }} unit="%" />
+        <YAxis domain={[0, 100]} stroke="var(--rule)" tick={{ fill: 'var(--ink-faint)', fontSize: 11 }} unit="%" />
         <Tooltip
-          contentStyle={{ backgroundColor: '#111827', border: '1px solid #1f2937', borderRadius: 8 }}
+          contentStyle={{ backgroundColor: 'var(--surface)', border: '1px solid var(--rule)', borderRadius: 4, color: 'var(--ink)' }}
           formatter={(v: number) => [`${v.toFixed(1)}%`, 'Engagement']}
         />
-        <ReferenceLine y={50} stroke="#ef4444" strokeDasharray="4 4" strokeOpacity={0.5} />
+        <ReferenceLine y={50} stroke="var(--ink-faint)" strokeDasharray="4 4" strokeOpacity={0.5} />
         <Line
           type="monotone" dataKey="engagement"
-          stroke="#6366f1" strokeWidth={2} dot={false}
-          activeDot={{ r: 4, fill: '#6366f1' }}
+          stroke="var(--accent)" strokeWidth={2} dot={false}
+          activeDot={{ r: 4, fill: 'var(--accent)' }}
         />
       </LineChart>
     </ResponsiveContainer>

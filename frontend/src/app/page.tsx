@@ -1,56 +1,47 @@
 import Link from 'next/link';
-import { Brain, BarChart3, Shield, Zap } from 'lucide-react';
+import { Eye, Shield, Zap, BarChart3 } from 'lucide-react';
 
 export default function HomePage() {
   return (
-    <main className="min-h-screen flex flex-col items-center justify-center bg-gray-950 px-6">
-      {/* Hero */}
+    <main className="min-h-screen flex flex-col items-center justify-center bg-ground px-6">
       <div className="text-center mb-16">
-        <div className="inline-flex items-center gap-2 bg-indigo-500/10 border border-indigo-500/20 rounded-full px-4 py-1.5 text-indigo-400 text-sm font-medium mb-6">
-          <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse-dot" />
-          Privacy-Preserving · Real-Time · AI-Powered
+        <div className="inline-flex items-center gap-2 bg-accent-wash rounded-full px-4 py-1.5 text-accent text-sm font-medium mb-6">
+          <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse-dot" />
+          Privacy-preserving · Real-time
         </div>
-        <h1 className="text-6xl font-bold tracking-tight text-white mb-4">
-          Re<span className="text-indigo-500">Li</span>
-        </h1>
-        <p className="text-2xl font-light text-gray-400 mb-2">Classroom Engagement Analytics</p>
-        <p className="text-gray-500 max-w-lg mx-auto">
-          Real-time student engagement monitoring using computer vision.
-          No video stored. No faces tracked. Only insights.
+        <h1 className="font-display font-extrabold tracking-tight text-ink text-6xl mb-4">ReLi</h1>
+        <p className="text-2xl text-ink-soft mb-2">Classroom engagement, at a glance</p>
+        <p className="text-ink-faint max-w-lg mx-auto">
+          See where a class is looking, in real time. No video stored. No faces tracked. Only the class picture.
         </p>
       </div>
 
-      {/* CTA Buttons */}
       <div className="flex flex-col sm:flex-row gap-4 mb-20">
         <Link
           href="/teacher"
-          className="px-8 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl transition-all duration-200 text-center"
+          className="px-8 py-3 bg-accent hover:opacity-90 text-white font-semibold rounded transition-opacity text-center"
         >
-          Teacher Dashboard
+          Teacher dashboard
         </Link>
         <Link
           href="/admin"
-          className="px-8 py-3 bg-gray-800 hover:bg-gray-700 text-white font-semibold rounded-xl border border-gray-700 transition-all duration-200 text-center"
+          className="px-8 py-3 bg-surface hover:bg-panel text-ink font-semibold rounded border border-rule transition-colors text-center"
         >
-          Admin Overview
+          Admin overview
         </Link>
       </div>
 
-      {/* Feature Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 max-w-4xl w-full">
         {[
-          { icon: Brain,    title: 'AI Pipeline',    desc: 'Gaze · Emotion · Yawning — all in-memory' },
-          { icon: Shield,   title: 'Privacy-First',  desc: 'Raw video never touches disk or cloud' },
-          { icon: Zap,      title: 'Real-Time',      desc: 'Sub-second WebSocket updates to dashboard' },
+          { icon: Eye,       title: 'How it works',  desc: 'Head pose and gaze, computed in memory' },
+          { icon: Shield,    title: 'Privacy-first',  desc: 'Raw video never touches disk or cloud' },
+          { icon: Zap,       title: 'Real-time',      desc: 'Sub-second updates to the dashboard' },
           { icon: BarChart3, title: 'Insights',       desc: 'Class trends, session history, alerts' },
         ].map(({ icon: Icon, title, desc }) => (
-          <div
-            key={title}
-            className="bg-gray-900 border border-gray-800 rounded-2xl p-5 transition-card"
-          >
-            <Icon className="w-6 h-6 text-indigo-400 mb-3" />
-            <p className="font-semibold text-white mb-1">{title}</p>
-            <p className="text-sm text-gray-400">{desc}</p>
+          <div key={title} className="bg-surface border border-rule rounded p-5 transition-card">
+            <Icon className="w-6 h-6 text-accent mb-3" />
+            <p className="font-semibold text-ink mb-1">{title}</p>
+            <p className="text-sm text-ink-soft">{desc}</p>
           </div>
         ))}
       </div>

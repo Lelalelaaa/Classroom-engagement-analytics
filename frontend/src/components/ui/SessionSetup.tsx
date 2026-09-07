@@ -2,10 +2,9 @@
 import { useState, useEffect } from 'react';
 import { api } from '@/lib/api';
 import { Classroom } from '@/lib/types';
-import { Brain, Loader2, Zap } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import Link from 'next/link';
 
-// Demo classrooms shown when backend is offline
 const DEMO_CLASSROOMS: Classroom[] = [
   { id: 'demo-1', name: 'Room 101 — Computer Science', school_name: 'Demo School', capacity: 30 },
   { id: 'demo-2', name: 'Room 202 — Mathematics',      school_name: 'Demo School', capacity: 25 },
@@ -13,10 +12,13 @@ const DEMO_CLASSROOMS: Classroom[] = [
 ];
 
 interface Props {
-  onStart:  (classroomId: string, teacher: string, subject: string) => void;
+  onStart:  (classroomId: string, teacher: string, subject: string, classroomName: string) => void;
   onDemo?:  () => void;
   loading:  boolean;
 }
+
+const FIELD = 'w-full bg-panel border border-rule rounded px-3 py-2 text-ink text-sm focus:outline-none focus:border-accent';
+const LABEL = 'block font-mono text-xs text-ink-faint mb-1.5 uppercase tracking-wider';
 
 export function SessionSetup({ onStart, onDemo, loading }: Props) {
   const [classrooms, setClassrooms]   = useState<Classroom[]>(DEMO_CLASSROOMS);
@@ -45,87 +47,68 @@ export function SessionSetup({ onStart, onDemo, loading }: Props) {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!classroomId) return;
-    onStart(classroomId, teacher, subject);
+    const name = classrooms.find((c) => c.id === classroomId)?.name ?? 'Class';
+    onStart(classroomId, teacher, subject, name);
   };
 
   return (
-    <main className="min-h-screen bg-gray-950 flex items-center justify-center px-6">
+    <main className="min-h-screen bg-ground flex items-center justify-center px-6">
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
-          <Brain className="w-10 h-10 text-indigo-400 mx-auto mb-3" />
-          <h1 className="text-2xl font-bold text-white">Start a Session</h1>
-          <p className="text-gray-400 text-sm mt-1">Configure the monitoring session for your classroom</p>
+          <h1 className="font-display font-semibold text-2xl text-ink">Start a class</h1>
+          <p className="text-ink-soft text-sm mt-1">Pick the room you&apos;re teaching in.</p>
         </div>
 
         {offline && (
-          <div className="mb-4 flex items-center gap-2 bg-yellow-500/10 border border-yellow-500/20 rounded-xl px-4 py-3 text-yellow-400 text-xs">
-            <span className="w-2 h-2 rounded-full bg-yellow-400 shrink-0" />
-            Backend offline — showing demo classrooms. Live AI requires the backend.
+          <div className="mb-4 flex items-center gap-2 bg-working-wash border border-rule rounded px-4 py-3 text-working text-xs">
+            <span className="w-2 h-2 rounded-full bg-working shrink-0" />
+            Can&apos;t reach the server — showing example rooms. Live tracking needs the server running.
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="bg-gray-900 border border-gray-800 rounded-2xl p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="bg-surface border border-rule rounded p-6 space-y-4 shadow-card">
           <div>
-            <label className="block text-xs text-gray-400 mb-1.5 uppercase tracking-wider">Classroom</label>
-            <select
-              value={classroomId}
-              onChange={(e) => setClassroomId(e.target.value)}
-              className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-indigo-500"
-              required
-            >
+            <label className={LABEL}>Room</label>
+            <select value={classroomId} onChange={(e) => setClassroomId(e.target.value)} className={FIELD} required>
               {classrooms.map((c) => (
-                <option key={c.id} value={c.id}>{c.name} ({c.school_name})</option>
+                <option key={c.id} value={c.id}>{c.name}</option>
               ))}
             </select>
           </div>
 
           <div>
-            <label className="block text-xs text-gray-400 mb-1.5 uppercase tracking-wider">Teacher Name</label>
-            <input
-              type="text"
-              value={teacher}
-              onChange={(e) => setTeacher(e.target.value)}
-              placeholder="e.g. Ms. Nguyen"
-              className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-indigo-500"
-            />
+            <label className={LABEL}>Your name (optional)</label>
+            <input type="text" value={teacher} onChange={(e) => setTeacher(e.target.value)} placeholder="e.g. Ms. Nguyen" className={FIELD} />
           </div>
 
           <div>
-            <label className="block text-xs text-gray-400 mb-1.5 uppercase tracking-wider">Subject</label>
-            <input
-              type="text"
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              placeholder="e.g. Mathematics"
-              className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-white text-sm focus:outline-none focus:border-indigo-500"
-            />
+            <label className={LABEL}>Subject (optional)</label>
+            <input type="text" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="e.g. Mathematics" className={FIELD} />
           </div>
 
           <div className="flex gap-3 pt-1">
-            {/* Demo Mode button — always available */}
             {onDemo && (
               <button
                 type="button"
                 onClick={onDemo}
-                className="flex-1 py-2.5 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-indigo-400 font-semibold rounded-lg transition-colors flex items-center justify-center gap-2 text-sm"
+                className="flex-1 py-2.5 bg-panel hover:bg-rule border border-rule text-ink-soft font-semibold rounded transition-colors text-sm"
               >
-                <Zap className="w-4 h-4" />
-                Demo Mode
+                Try demo data
               </button>
             )}
             <button
               type="submit"
               disabled={loading || !classroomId}
-              className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold rounded-lg transition-colors flex items-center justify-center gap-2 text-sm"
+              className="flex-1 py-2.5 bg-accent hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold rounded transition-opacity flex items-center justify-center gap-2 text-sm"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-              {loading ? 'Starting...' : 'Start Session'}
+              {loading ? 'Starting…' : 'Start class'}
             </button>
           </div>
         </form>
 
-        <p className="text-center text-xs text-gray-600 mt-4">
-          <Link href="/admin" className="hover:text-gray-400 transition-colors">Admin Overview</Link>
+        <p className="text-center text-xs text-ink-faint mt-4">
+          <Link href="/admin" className="hover:text-ink-soft transition-colors">Admin overview</Link>
         </p>
       </div>
     </main>
