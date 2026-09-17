@@ -62,6 +62,7 @@ class AttentionConfig:
     min_face_px: int = 24
     min_face_px_for_gaze: int = 80
     calibration_seconds: float = 5.0
+    demo_mode: bool = False
 
     @classmethod
     def from_settings(cls, settings) -> "AttentionConfig":
@@ -77,6 +78,7 @@ class AttentionConfig:
             min_face_px=settings.MIN_FACE_PX,
             min_face_px_for_gaze=settings.MIN_FACE_PX_FOR_GAZE,
             calibration_seconds=settings.CALIBRATION_SECONDS,
+            demo_mode=settings.DEMO_MODE,
         )
         path = getattr(settings, "ATTENTION_CONFIG_PATH", "") or ""
         if path and os.path.exists(path):
@@ -219,7 +221,7 @@ class AttentionEngine:
         student.ema_yaw = _ema(student.ema_yaw, yaw, self.config.ema_alpha)
         student.ema_pitch = _ema(student.ema_pitch, pitch, self.config.ema_alpha)
 
-        if self.is_calibrating:
+        if self.is_calibrating and not self.config.demo_mode:
             student._calibration.append((student.ema_yaw, student.ema_pitch))
             student.state = AttentionState.UNKNOWN
             student._history.append((now, AttentionState.UNKNOWN))
@@ -227,9 +229,13 @@ class AttentionEngine:
 
         reference = student.reference or self._fallback_reference()
         if reference is None:
-            student.state = AttentionState.UNKNOWN
-            student._history.append((now, AttentionState.UNKNOWN))
-            return student
+            if self.config.demo_mode:
+                student.reference = HeadPose(yaw=0.0, pitch=0.0, roll=0.0)
+                reference = student.reference
+            else:
+                student.state = AttentionState.UNKNOWN
+                student._history.append((now, AttentionState.UNKNOWN))
+                return student
 
         smoothed = HeadPose(yaw=student.ema_yaw, pitch=student.ema_pitch, roll=0.0)
         student.state = self._classify(smoothed, reference, student.state)

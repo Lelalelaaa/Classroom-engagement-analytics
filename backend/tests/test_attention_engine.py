@@ -162,3 +162,18 @@ def test_eye_gaze_is_ignored_below_the_pixel_gate():
 
     engine.observe(0, 3.5, HeadPose(0.0, 0.0, 0.0), gaze=(90.0, 0.0), face_px=120)
     assert engine.students[0].state is AttentionState.OFF_TASK
+
+
+def test_demo_mode_skips_calibration_and_treats_camera_as_board():
+    """In demo mode, no calibration step is needed; camera-facing is treated as on-task."""
+    engine = AttentionEngine(_config(demo_mode=True))
+
+    engine.observe(0, 1.0, HeadPose(yaw=0.0, pitch=0.0, roll=0.0), face_px=120)
+    assert engine.students[0].state is AttentionState.ON_TASK
+    assert engine.students[0].is_calibrated
+
+    engine.observe(0, 1.5, HeadPose(yaw=40.0, pitch=0.0, roll=0.0), face_px=120)
+    assert engine.students[0].state is AttentionState.OFF_TASK
+
+    engine.observe(0, 2.0, HeadPose(yaw=10.0, pitch=0.0, roll=0.0), face_px=120)
+    assert engine.students[0].state is AttentionState.ON_TASK
