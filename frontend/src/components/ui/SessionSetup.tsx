@@ -4,6 +4,7 @@ import { clsx } from 'clsx';
 import { Check, ArrowRight, Loader2, Camera, AlertCircle } from 'lucide-react';
 import { api } from '@/lib/api';
 import { Classroom } from '@/lib/types';
+import { ANALYSIS_FPS } from '@/lib/theme';
 import { AppShell } from './AppShell';
 
 // Shown when the backend is offline; picking one runs the demo simulator.
@@ -234,7 +235,7 @@ function CameraCheck({ loading, error, disabled }: { loading: boolean; error?: s
         <CheckItem
           ok={stream ? true : previewError ? false : null}
           title={stream ? 'Camera connected' : previewError ?? 'Camera not checked yet'}
-          detail={settings ? `${settings.width}×${settings.height} · analysed at 2 fps` : 'Preview to confirm every row is in frame'}
+          detail={settings ? `${settings.width}×${settings.height} · analysed at ${ANALYSIS_FPS} fps` : 'Preview to confirm every row is in frame'}
         />
         <CheckItem
           ok={settings ? (settings.height ?? 0) >= 1080 : null}

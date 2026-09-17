@@ -14,7 +14,7 @@ import { SessionSetup, Stepper, splitRoom } from '@/components/ui/SessionSetup';
 import { LiveView, LiveLegend } from '@/components/live/LiveView';
 import { RoomZones }           from '@/components/live/RoomZones';
 import { LiveMetrics, FaceOverlay, AttentionState, Alert, Classroom } from '@/lib/types';
-import { FLOOR }               from '@/lib/theme';
+import { ANALYSIS_FPS, FLOOR } from '@/lib/theme';
 import { CameraClient }        from '@/lib/cameraClient';
 
 const WS_BASE = process.env.NEXT_PUBLIC_WS_URL ?? 'ws://localhost:8000';
@@ -272,7 +272,7 @@ export default function TeacherDashboard() {
                 <>
                   <span className="chip">
                     <span className={clsx('h-1.5 w-1.5 rounded-full', paused ? 'bg-offtask' : 'bg-ontask')} />
-                    {paused ? 'No signal' : `2 fps · ${liveMetrics?.detected_count ?? 0} faces`}
+                    {paused ? 'No signal' : `${ANALYSIS_FPS} fps · ${liveMetrics?.detected_count ?? 0} faces`}
                   </span>
                   <span className="chip">In memory only</span>
                 </>

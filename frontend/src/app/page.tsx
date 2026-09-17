@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { ArrowRight, Crosshair, ShieldCheck, Square, PenLine, Camera, ScanFace, Compass, Gauge, Send } from 'lucide-react';
 import { Logo } from '@/components/ui/Logo';
 import { EngagementGauge } from '@/components/charts/EngagementGauge';
-import { STATE_COLORS } from '@/lib/theme';
+import { ANALYSIS_FPS, STATE_COLORS } from '@/lib/theme';
 
 const PRINCIPLES = [
   { icon: Crosshair,   title: 'Calibrated to each seat', desc: 'Engagement is measured relative to where each student looks when facing the board — not the camera.' },
@@ -12,7 +12,7 @@ const PRINCIPLES = [
 ];
 
 const STEPS = [
-  { icon: Camera,    title: 'Capture', desc: 'The browser camera streams frames to the pipeline. They live in memory only.', tags: ['WebSocket', '2 fps'] },
+  { icon: Camera,    title: 'Capture', desc: 'The browser camera streams frames to the pipeline. They live in memory only.', tags: ['WebSocket', `${ANALYSIS_FPS} fps`] },
   { icon: ScanFace,  title: 'Detect',  desc: 'Faces are found and followed seat to seat, with no identity attached.',        tags: ['YuNet', 'Tracker'] },
   { icon: Compass,   title: 'Orient',  desc: 'Head pose and eye gaze, compared with each seat’s calibrated reference.',      tags: ['6DRepNet', 'ONNX gaze'] },
   { icon: Gauge,     title: 'Score',   desc: 'Each seat reads on task, desk work or off task — or unknown, never guessed.',  tags: ['Engagement engine'] },

@@ -1,4 +1,5 @@
 import { wsToken } from './api';
+import { ANALYSIS_FPS } from './theme';
 
 export interface CameraClientOptions {
   /** Capture resolution requested from the camera and sent to the backend. */
@@ -13,15 +14,16 @@ export interface CameraClientOptions {
 const DEFAULTS = {
   width:   1920,
   height:  1080,
-  // Matches TRACK_MAX_LOST_FRAMES / EMA_ALPHA / eval/run_eval.py's default,
-  // all tuned assuming ~2 FPS (see config.py's comments). This does NOT
-  // control how smooth the on-screen preview looks — the <video> element
-  // renders the live camera stream directly, independent of this interval,
-  // which only governs how often a frame is snapshotted and sent for
-  // analysis. Raising it desyncs tracking/smoothing from the settings built
-  // around it; if you want faster-refreshing overlays, scale
-  // TRACK_MAX_LOST_FRAMES and EMA_ALPHA on the backend to match.
-  fps:     2,
+  // Analysis rate, not preview rate: the <video> element renders the camera
+  // stream directly, so the picture is smooth regardless of this value, which
+  // only governs how often a frame is snapshotted and sent for scoring.
+  //
+  // The backend derives its per-frame constants (EMA_ALPHA from
+  // EMA_SMOOTHING_SECONDS, TRACK_MAX_LOST_FRAMES from TRACK_LOST_SECONDS)
+  // from its own ANALYSIS_FPS, so raising this needs the two numbers kept in
+  // step — see lib/theme.ts. Each analysed frame costs a full-frame detection
+  // plus per-face landmarking, so this is the main CPU dial.
+  fps:     ANALYSIS_FPS,
   quality: 0.8,
 } as const;
 

@@ -2,10 +2,11 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Logo } from '@/components/ui/Logo';
+import { ANALYSIS_FPS } from '@/lib/theme';
 
 const STATS = [
   ['0', 'frames stored'],
-  ['2 fps', 'analysis rate'],
+  [`${ANALYSIS_FPS} fps`, 'analysis rate'],
   ['<1 s', 'dashboard latency'],
 ];
 

@@ -39,7 +39,7 @@ Frontend has a **Demo Mode** (button in [SessionSetup](frontend/src/components/u
 ## Data flow
 
 ```
-Camera (CameraClient, 2 FPS, full-resolution JPEG q=0.8)
+Camera (CameraClient, ANALYSIS_FPS = 5, full-resolution JPEG q=0.8)
   → WS /ws/video/{session_id}   [video_receiver.py]
   → FrameDistributor.process_frame()  ── PRIVACY BOUNDARY ──
   → aggregate_class_metrics()  → metrics dict only
@@ -66,6 +66,33 @@ One detector, one face list. Head pose is the primary signal because at classroo
 Per-student states are `on_task` / `desk_work` / `off_task` / `unknown`. `unknown` is excluded from both numerator and denominator and surfaced as a coverage figure — never scored as engaged.
 
 **Privacy invariant** — frames live only as numpy arrays in RAM and are `del`'d after processing; only the aggregated dict crosses to Redis/DB. Per-face data that does leave is geometry-only (normalized bbox, yaw/pitch, emotion label) for the camera overlay — no identifiers. Keep this property when touching `video_receiver.py`, `aggregate_class_metrics`, or the DB models.
+
+## Analysis rate
+
+`ANALYSIS_FPS` (`config.py`, currently 5) is how many frames per second are
+sent for scoring. It is *not* the preview rate — the teacher's `<video>`
+element renders the camera stream directly and stays smooth whatever this is.
+It is the main CPU dial: each analysed frame costs a full-frame YuNet
+detection plus per-face landmarking, and `GAZE_REFRESH_BUDGET` gaze
+inferences *per frame* (so 30/s at 5 fps — drop the budget to 2-3 if the
+machine is tight). If the machine cannot keep up, `video_receiver.py` drops
+frames rather than queueing them.
+
+Two constants are consumed per frame and so must track the rate. Both are
+derived, so the rate is the only thing to change:
+
+| Meaningful value | Derived per-frame value |
+|---|---|
+| `EMA_SMOOTHING_SECONDS` 0.98 | `EMA_ALPHA` = 1 − exp(−1 / (seconds × fps)) |
+| `TRACK_LOST_SECONDS` 7.5 | `TRACK_MAX_LOST_FRAMES` = round(seconds × fps) |
+
+Both reproduce the original hand-tuned values (0.4, 15) at the 2 fps they were
+tuned at; `tests/test_config_scaling.py` pins that. `ONTASK_WINDOW_SECONDS`
+and `CALIBRATION_SECONDS` are wall-clock already and need no scaling.
+
+The browser has its own copy of the rate (`frontend/src/lib/theme.ts`
+`ANALYSIS_FPS`) because `NEXT_PUBLIC_*` values are baked in at build time —
+the UI copy reads from that constant, so keep the two numbers in step.
 
 ## Model weights
 
@@ -126,11 +153,13 @@ they're still open:
 - **The video WebSocket's backpressure never actually dropped frames**
   (`if processing: continue` could never trigger) — replaced with a
   reader-task/latest-frame pattern in `video_receiver.py`; see its docstring.
-  `cameraClient.ts`'s capture rate is back to ~2 FPS to match
-  `TRACK_MAX_LOST_FRAMES` / `EMA_ALPHA` / `eval/run_eval.py`'s default, all
-  tuned assuming that rate — the live preview itself is unaffected (`<video>`
-  renders the stream directly; the interval only governs the analysis
-  send rate).
+  The capture rate used to be a bare number in `cameraClient.ts` that had to
+  be kept in step by hand with `TRACK_MAX_LOST_FRAMES` / `EMA_ALPHA` /
+  `eval/run_eval.py`'s default, all of which count *frames*. It is now one
+  knob: `ANALYSIS_FPS` (5), with the frame-counted constants derived from
+  seconds — see the **Analysis rate** section. The live preview is unaffected either
+  way (`<video>` renders the stream directly; the interval only governs the
+  analysis send rate).
 
 ## Frontend notes
 

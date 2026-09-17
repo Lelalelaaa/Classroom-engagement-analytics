@@ -297,8 +297,8 @@ def main() -> int:
     parser.add_argument("--cache", help="extraction cache path (default: eval/out/<video>.jsonl)")
     parser.add_argument("--reuse-cache", action="store_true",
                         help="skip extraction if the cache already exists")
-    parser.add_argument("--fps", type=float, default=2.0,
-                        help="frames per second to process (default: the live pipeline's 2)")
+    parser.add_argument("--fps", type=float, default=settings.ANALYSIS_FPS,
+                        help="frames per second to process (default: the live pipeline's ANALYSIS_FPS)")
     parser.add_argument("--calibrate", choices=("video-start", "oracle"), default="video-start")
     parser.add_argument("--out", help="write the JSON report here")
     args = parser.parse_args()
