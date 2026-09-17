@@ -7,6 +7,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from ...config import settings
 from ...services.alert_service import check_and_fire_alerts
 from ...services.redis_service import get_redis, publish_metrics
+from ..security import websocket_authorized
 
 router = APIRouter()
 
@@ -30,12 +31,26 @@ async def video_stream(websocket: WebSocket, session_id: str):
     Control messages (JSON text frames) drive calibration:
         {"action": "calibrate"} — start the "everyone look at the board" window
 
+    BACKPRESSURE: a reader task keeps only the most recently received frame;
+    the processing loop always works on whatever is newest. A frame that
+    arrives while the previous one is still processing is dropped rather than
+    queued — attention is read over a multi-second window, so a skipped frame
+    costs nothing, but an unbounded queue means the dashboard falls further
+    behind the room with every frame it can't keep up with. (The previous
+    `if processing: continue` guard never actually triggered: the loop
+    `await`ed `process_frame` before it next called `receive()`, so it was
+    never busy at the point the check ran.)
+
     PRIVACY GUARANTEE:
         - Frames are decoded in RAM as numpy arrays and released after use.
         - Raw video NEVER touches the filesystem or an external service.
         - The published payload carries class aggregates plus this frame's
           geometry — no identifiers, and nothing that links a face across frames.
     """
+    if not websocket_authorized(websocket):
+        await websocket.close(code=4401)
+        return
+
     await websocket.accept()
     redis = await get_redis()
 
@@ -52,61 +67,69 @@ async def video_stream(websocket: WebSocket, session_id: str):
     import cv2
     import numpy as np
 
+    inbox: dict = {}
+    new_message = asyncio.Event()
     calibration_ends_at: float | None = None
-    processing = False
+
+    async def reader() -> None:
+        """Pull frames off the socket as fast as they arrive; never processes
+        one itself, so a slow pipeline never makes this loop fall behind."""
+        while True:
+            message = await websocket.receive()
+            if message.get("text") is not None:
+                inbox["text"] = message["text"]
+            elif message.get("bytes"):
+                inbox["frame"] = message["bytes"]  # overwrite = drop the stale one
+            else:
+                continue
+            new_message.set()
+
+    reader_task = asyncio.create_task(reader())
 
     try:
         while True:
-            message = await websocket.receive()
+            await new_message.wait()
+            new_message.clear()
 
-            if message.get("text") is not None:
-                calibration_ends_at = _handle_control(
-                    message["text"], distributor, calibration_ends_at
-                )
+            text = inbox.pop("text", None)
+            if text is not None:
+                calibration_ends_at = _handle_control(text, distributor, calibration_ends_at)
+
+            raw_bytes = inbox.pop("frame", None)
+            if raw_bytes is None:
                 continue
 
-            raw_bytes = message.get("bytes")
-            if not raw_bytes:
+            frame_array = np.frombuffer(raw_bytes, dtype=np.uint8)
+            frame_bgr = cv2.imdecode(frame_array, cv2.IMREAD_COLOR)
+            if frame_bgr is None:
                 continue
 
-            # Backpressure: the camera keeps sending while a frame is in
-            # flight. Dropping the newer frame is correct here — attention is
-            # read over a multi-second window, so a skipped frame costs
-            # nothing, whereas queueing them would make the dashboard lag
-            # further behind the room with every frame.
-            if processing:
-                continue
+            now = time.monotonic()
+            if calibration_ends_at is not None and now >= calibration_ends_at:
+                calibrated = distributor.finish_calibration()
+                calibration_ends_at = None
+                print(f"[video_receiver] calibrated {calibrated} students in {session_id}")
 
-            processing = True
-            try:
-                frame_array = np.frombuffer(raw_bytes, dtype=np.uint8)
-                frame_bgr = cv2.imdecode(frame_array, cv2.IMREAD_COLOR)
-                if frame_bgr is None:
-                    continue
+            observations = await distributor.process_frame(frame_bgr, now)
+            metrics = distributor.aggregate_class_metrics(observations, now)
+            metrics["session_id"] = session_id
 
-                now = time.monotonic()
-                if calibration_ends_at is not None and now >= calibration_ends_at:
-                    calibrated = distributor.finish_calibration()
-                    calibration_ends_at = None
-                    print(f"[video_receiver] calibrated {calibrated} students in {session_id}")
+            # ── PRIVACY BOUNDARY: only the metrics dict crosses this line ──
+            await publish_metrics(redis, session_id, metrics)
+            await check_and_fire_alerts(redis, session_id, metrics)
 
-                observations = await distributor.process_frame(frame_bgr, now)
-                metrics = distributor.aggregate_class_metrics(observations, now)
-                metrics["session_id"] = session_id
-
-                # ── PRIVACY BOUNDARY: only the metrics dict crosses this line ──
-                await publish_metrics(redis, session_id, metrics)
-                if not metrics.get("is_calibrating"):
-                    await check_and_fire_alerts(redis, session_id, metrics)
-
-                del frame_bgr, frame_array
-            finally:
-                processing = False
+            del frame_bgr, frame_array
 
     except (WebSocketDisconnect, RuntimeError):
         print(f"[video_receiver] Camera disconnected: session {session_id}")
     except Exception as exc:
         print(f"[video_receiver] Error in session {session_id}: {exc}")
+    finally:
+        reader_task.cancel()
+        try:
+            await reader_task
+        except (asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
+            pass
 
 
 def _handle_control(text: str, distributor, calibration_ends_at):
