@@ -57,14 +57,14 @@ def pose_from_matrix(matrix) -> Optional[HeadPose]:
 
     x_deg, y_deg, z_deg = (float(v) for v in euler)
 
-    # MediaPipe's camera space is Y-up / Z-toward-viewer, so a downward head
-    # tilt comes back as a negative rotation about X. Flip it so that
-    # "positive pitch means looking down" holds for the desk-work rule.
     # TODO: assumed sign convention — confirm against the first annotated
     # recording (eval/verify_pose_signs.py) before trusting desk-work labels.
+    # Previously flipped (-x_deg) on the assumption MediaPipe's camera space
+    # is Y-up/Z-toward-viewer; live testing showed looking down registered as
+    # on_task instead of desk_work, meaning x_deg is already positive-down.
     return HeadPose(
         yaw=_wrap180(y_deg),
-        pitch=_wrap180(-x_deg),
+        pitch=_wrap180(x_deg),
         roll=_wrap180(z_deg),
     )
 

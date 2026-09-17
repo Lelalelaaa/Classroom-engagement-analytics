@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     ONTASK_FLOOR:            float = 0.5    # TODO: assumed — "below floor" = struggling
     CALIBRATION_SECONDS:     float = 5.0    # TODO: assumed — 5s of "look at the board"
     ATTENTION_CONFIG_PATH:   str   = ""     # YAML from eval/sweep.py or tune_from_feedback.py; empty = defaults above
+    DEMO_MODE:               bool  = False   # Demo mode: auto-calibrate, treat camera-facing as board-facing
+    DEBUG_POSE_LOG:          bool  = False   # Append raw/smoothed pose + state per frame to DEBUG_POSE_LOG_PATH
+    DEBUG_POSE_LOG_PATH:     str   = "debug_pose_log.jsonl"
 
     # ── Tracking ─────────────────────────────────────────────────────────────
     TRACK_IOU_THRESHOLD:     float = 0.3    # TODO: assumed — seated students move little

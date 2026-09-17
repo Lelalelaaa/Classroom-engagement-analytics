@@ -21,6 +21,7 @@ no track ids — crosses into the payload; the overlay carries this frame's
 geometry and nothing else.
 """
 import asyncio
+import json
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -175,6 +176,9 @@ class FrameDistributor:
                 face_px=det.size_px,
             )
 
+            if settings.DEBUG_POSE_LOG:
+                self._log_debug_pose(track_id, now, pose, student)
+
             yaw_dev, pitch_dev = self._deviation(student, pose)
             observations.append(FaceObservation(
                 bbox_norm=det.bbox_norm(w, h),
@@ -190,6 +194,21 @@ class FrameDistributor:
 
         self._forget_dropped_tracks()
         return observations
+
+    def _log_debug_pose(self, track_id: int, now: float, pose: Optional[HeadPose], student) -> None:
+        row = {
+            "t":         round(now, 2),
+            "track_id":  track_id,
+            "raw_yaw":   None if pose is None else round(pose.yaw, 1),
+            "raw_pitch": None if pose is None else round(pose.pitch, 1),
+            "ema_yaw":   None if student.ema_yaw is None else round(student.ema_yaw, 1),
+            "ema_pitch": None if student.ema_pitch is None else round(student.ema_pitch, 1),
+            "ref_yaw":   None if student.reference is None else round(student.reference.yaw, 1),
+            "ref_pitch": None if student.reference is None else round(student.reference.pitch, 1),
+            "state":     student.state.value,
+        }
+        with open(settings.DEBUG_POSE_LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
 
     def _deviation(self, student, pose: Optional[HeadPose]) -> tuple[float, float]:
         """Angles shown on the overlay are relative to the student's reference."""
@@ -230,7 +249,7 @@ class FrameDistributor:
         """Runs on a worker thread: head pose always, eye gaze only when budgeted."""
         pose = None
         try:
-            crop = _crop_with_margin(frame_bgr, det, margin=0.15)
+            crop = _crop_with_margin(frame_bgr, det, margin=0.35)
             if crop is not None:
                 result = _get_mp_pipeline().process_crop(crop)
                 if result.facial_transformation_matrixes:
