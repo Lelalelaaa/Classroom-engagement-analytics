@@ -3,10 +3,10 @@ import { useEffect, useRef } from 'react';
 import { AttentionState, FaceOverlay } from '@/lib/types';
 
 const STATE_COLORS: Record<AttentionState, string> = {
-  on_task:   '#4ade80',
-  desk_work: '#60a5fa',
-  off_task:  '#f87171',
-  unknown:   '#9ca3af',
+  on_task:   '#3ecf8e',
+  desk_work: '#6d9bfa',
+  off_task:  '#e8a33d',
+  unknown:   '#8b8f99',
 };
 
 const STATE_LABELS: Record<AttentionState, string> = {
