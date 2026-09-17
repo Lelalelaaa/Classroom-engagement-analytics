@@ -32,6 +32,7 @@ export class CameraClient {
   private ctx:        CanvasRenderingContext2D;
   private intervalId: ReturnType<typeof setInterval> | null = null;
   private video:      HTMLVideoElement;
+  private stopping = false;
   private onPipelineError?: (message: string) => void;
 
   constructor(private sessionId: string, private wsUrl: string, onPipelineError?: (message: string) => void) {
@@ -59,8 +60,15 @@ export class CameraClient {
         // not JSON — ignore
       }
     };
+    // Any close we did not ask for means frames are no longer being scored —
+    // say so, rather than leaving a live-looking preview with stale metrics.
     this.ws.onclose = (event: CloseEvent) => {
-      if (event.code === 4401) this.onPipelineError?.('Unauthorized — check the API token.');
+      if (this.stopping) return;
+      this.onPipelineError?.(
+        event.code === 4401
+          ? 'Unauthorized — check the API token.'
+          : 'The video connection to the server dropped.',
+      );
     };
     this.ws.onerror = () => this.onPipelineError?.('Video connection error.');
   }
@@ -123,6 +131,7 @@ export class CameraClient {
   }
 
   stop(): void {
+    this.stopping = true;
     if (this.intervalId) clearInterval(this.intervalId);
     this.stream?.getTracks().forEach((t) => t.stop());
     this.ws.close();

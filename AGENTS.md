@@ -59,9 +59,11 @@ Every REST write and both WebSockets require `Authorization: Bearer <SECRET_KEY>
 
 ## Frontend
 
-- Next.js 14 App Router (`/`, `/teacher`, `/admin`).
-- **Demo mode available**: `SessionSetup` offers "Demo Mode" that simulates metrics client-side without any backend — useful for UI development.
-- The `CameraClient` (`frontend/src/lib/cameraClient.ts`) captures at the camera's real resolution (1080p by default), 2 FPS, JPEG quality 0.8, over WebSocket to `/ws/video/{session_id}`. `calibrate()` sends `{"action":"calibrate"}` to start the per-student reference capture. A pipeline error/unauthorized close from the backend surfaces via an `onPipelineError` callback rather than leaving the "Camera + AI active" badge lying.
+- Next.js 14 App Router (`/`, `/signin`, `/teacher`, `/admin`, `/review`), built to the "ReLi — Classroom Engagement" Figma file. `components/ui/AppShell.tsx` is the shared sidebar + header; tokens are in `tailwind.config.ts` / `app/globals.css`, state colours and the engagement floor in `lib/theme.ts`.
+- `/teacher` holds three stages in one component — setup → calibrate → live — so the camera stream is not torn down between them. Face boxes are DOM elements in `components/live/LiveView.tsx` (the old `useGazeOverlay` canvas is gone).
+- `/signin` is presentation only — auth is still the single shared token.
+- **Demo mode available**: `SessionSetup` offers "Try demo mode" (or `/teacher?demo=1`) that simulates metrics client-side without any backend — useful for UI development.
+- The `CameraClient` (`frontend/src/lib/cameraClient.ts`) captures at the camera's real resolution (1080p by default), 2 FPS, JPEG quality 0.8, over WebSocket to `/ws/video/{session_id}`. `calibrate()` sends `{"action":"calibrate"}` to start the per-student reference capture. Any close the client did not ask for — pipeline error, unauthorized, or the server going away — surfaces via the `onPipelineError` callback, which puts the dashboard into its paused "camera disconnected" state rather than leaving a live-looking preview with stale metrics.
 - Dashboard components are on the current gaze-only payload (`on_task_ratio`, `state_counts`, …) end to end, including persistence (`AggregatedEngagementMetric`).
 - Store: Zustand (`useEngagementStore`) holds metrics, history (rolling 60 items), alerts, connection state.
 

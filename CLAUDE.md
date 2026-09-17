@@ -137,7 +137,9 @@ they're still open:
 - Path alias `@/*` → `frontend/src/*`. Tailwind + Recharts + Zustand + lucide-react. No test setup.
 - API/WS base URLs come from `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL`, defaulting to `localhost:8000`. They are baked in as Docker build args, not runtime env.
 - `useEngagementSocket` auto-reconnects every 3s on close.
-- `useGazeOverlay` draws bboxes and gaze arrows on a canvas layered over the `<video>` element, using the normalized `faces[]` from the metrics payload.
+- `components/live/LiveView.tsx` draws each face's state box and head-pose deviation line as positioned DOM elements over the `<video>`, from the normalized `faces[]` in the metrics payload. The video is `object-contain` inside a 16:9 box so a normalized bbox maps straight onto percentages (this replaced the old `useGazeOverlay` canvas, which had to track the video's intrinsic size).
+- The UI follows the "ReLi — Classroom Engagement" Figma file: navy gradient ground, Newsreader for headings and figures, Instrument Sans for UI text, and the state palette in `lib/theme.ts` (`on_task` green, `desk_work` blue, `off_task` amber, `unknown` grey, coral for alerts). Shared surface/button/field classes live in `app/globals.css`; `components/ui/AppShell.tsx` is the sidebar + header frame for every signed-in screen.
+- `/teacher` is one component with three stages — setup → calibrate → live — so the camera stream survives the transitions. `/signin` is presentation only: the backend still uses one shared token (see Auth above).
 
 ## Other docs in the repo
 

@@ -1,50 +1,64 @@
 'use client';
 import {
-  LineChart, Line, XAxis, YAxis, Tooltip,
+  AreaChart, Area, XAxis, YAxis, Tooltip,
   ReferenceLine, ResponsiveContainer, CartesianGrid,
 } from 'recharts';
 import { LiveMetrics } from '@/lib/types';
+import { FLOOR } from '@/lib/theme';
 
-type TimelineDataPoint = LiveMetrics | { time: number; engagement: number };
+interface Props {
+  data:    LiveMetrics[];
+  height?: number;
+}
 
-interface Props { data: TimelineDataPoint[] }
+const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const clockSeconds = (t: number) => new Date(t).toLocaleTimeString([], { minute: '2-digit', second: '2-digit' });
 
-export function TimelineLine({ data }: Props) {
+export function TimelineLine({ data, height = 210 }: Props) {
   if (data.length === 0) {
     return (
-      <div className="h-44 flex items-center justify-center text-gray-600 text-sm">
-        Timeline will appear here…
+      <div className="grid place-items-center text-[13px] text-stone" style={{ height }}>
+        The timeline fills in as frames are scored…
       </div>
     );
   }
 
-  const isLiveMetrics = (d: TimelineDataPoint): d is LiveMetrics =>
-    'class_engagement' in d;
-
-  const chartData = data.map((m, i) => ({
-    index:      i,
-    engagement: isLiveMetrics(m) ? m.class_engagement : m.engagement,
-  }));
+  const chartData = data.map((m, i) => ({ t: m.timestamp ?? i, engagement: m.class_engagement }));
+  const latest = chartData[chartData.length - 1].engagement;
+  const color  = latest < FLOOR ? '#e4876b' : '#8fc29f';
+  // Under five minutes of history, HH:MM repeats on every tick — show mm:ss instead.
+  const span = chartData[chartData.length - 1].t - chartData[0].t;
+  const tick = span < 5 * 60_000 ? clockSeconds : clock;
 
   return (
-    <ResponsiveContainer width="100%" height={180}>
-      <LineChart data={chartData} margin={{ top: 4, right: 4, left: -18, bottom: 0 }}>
-        <CartesianGrid strokeDasharray="3 3" stroke="#1b1d22" vertical={false} />
-        <XAxis dataKey="index" hide />
-        <YAxis domain={[0, 100]} stroke="#3a3d45" tick={{ fill: '#5b5f6b', fontSize: 11 }} unit="%" />
+    <ResponsiveContainer width="100%" height={height}>
+      <AreaChart data={chartData} margin={{ top: 8, right: 4, left: -28, bottom: 0 }}>
+        <defs>
+          <linearGradient id="timeline-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%"   stopColor={color} stopOpacity={0.22} />
+            <stop offset="100%" stopColor={color} stopOpacity={0.02} />
+          </linearGradient>
+        </defs>
+        <CartesianGrid stroke="rgba(250,249,245,0.06)" vertical={false} />
+        <XAxis
+          dataKey="t" tickFormatter={tick} minTickGap={80}
+          stroke="rgba(250,249,245,0.1)" tick={{ fill: '#9c9a92', fontSize: 11.5 }} tickLine={false}
+        />
+        <YAxis domain={[0, 100]} ticks={[0, 50, 100]} tick={false} axisLine={false} />
         <Tooltip
-          contentStyle={{ backgroundColor: '#15171c', border: '1px solid #22252b', borderRadius: 10, fontSize: 12 }}
-          labelFormatter={() => ''}
-          formatter={(v: number) => [`${v.toFixed(1)}%`, 'Engagement']}
+          contentStyle={{ background: '#0e1b38', border: '1px solid rgba(250,249,245,0.12)', borderRadius: 10, fontSize: 12 }}
+          labelFormatter={(t: number) => clock(t)}
+          formatter={(v: number) => [`${v.toFixed(0)}%`, 'Engagement']}
         />
-        <ReferenceLine y={50} stroke="#ef5f6b" strokeDasharray="4 4" strokeOpacity={0.4} />
-        <Line
-          type="monotone" dataKey="engagement"
-          stroke="#6d7bfa" strokeWidth={2} dot={false}
-          activeDot={{ r: 4, fill: '#6d7bfa' }}
-          isAnimationActive={false}
+        <ReferenceLine
+          y={FLOOR} stroke="#e6a088" strokeDasharray="4 4" strokeOpacity={0.7}
+          label={{ value: `Floor ${FLOOR}%`, position: 'insideTopLeft', fill: '#e6a088', fontSize: 11.5 }}
         />
-      </LineChart>
+        <Area
+          type="monotone" dataKey="engagement" stroke={color} strokeWidth={2}
+          fill="url(#timeline-fill)" isAnimationActive={false}
+        />
+      </AreaChart>
     </ResponsiveContainer>
   );
 }
