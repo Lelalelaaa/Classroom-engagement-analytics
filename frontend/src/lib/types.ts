@@ -27,6 +27,23 @@ export interface LiveMetrics {
   timestamp?:        number;
 }
 
+// ── Demo reel (recorded footage + the pipeline output it produced) ──────────
+// Written by backend/eval/render_demo.py into frontend/public/demo.
+export interface DemoTick extends LiveMetrics {
+  t:            number;   // seconds into the reel
+  segment:      string;   // e.g. 'DESK WORK'
+  segment_note: string;
+  source_clip:  string;
+}
+
+export interface DemoTimeline {
+  duration:            number;
+  process_fps:         number;
+  calibration_seconds: number;
+  segments: { title: string; note: string; clip: string; duration: number }[];
+  frames:   DemoTick[];
+}
+
 export interface Session {
   id:             string;
   classroom_id:   string;

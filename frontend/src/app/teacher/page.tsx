@@ -4,6 +4,7 @@ import { useEngagementSocket } from '@/hooks/useEngagementSocket';
 import { useSessionControls }  from '@/hooks/useSessionControls';
 import { useEngagementStore }  from '@/store/engagementStore';
 import { useGazeOverlay }      from '@/hooks/useGazeOverlay';
+import { useDemoReel }         from '@/hooks/useDemoReel';
 import { EngagementGauge }     from '@/components/charts/EngagementGauge';
 import { AttentionBreakdown }  from '@/components/charts/AttentionBreakdown';
 import { TimelineLine }        from '@/components/charts/TimelineLine';
@@ -84,20 +85,29 @@ export default function TeacherDashboard() {
   const canvasRef    = useRef<HTMLCanvasElement>(null);
   const videoContRef = useRef<HTMLDivElement>(null);
 
-  // Current faces for overlay
-  const liveMetrics = demoMode ? demoMetrics : metrics;
-  const liveHistory = demoMode ? demoHistory : history;
+  // Demo Mode replays recorded footage with the pipeline output it actually
+  // produced; the simulator below is only the fallback for when the reel in
+  // public/demo is missing.
+  const reel = useDemoReel(demoMode ? videoEl : null);
+  const usingReel = demoMode && !reel.unavailable;
+
+  const liveMetrics = demoMode ? (usingReel ? reel.metrics : demoMetrics) : metrics;
+  const liveHistory = demoMode ? (usingReel ? reel.history : demoHistory) : history;
   const connected   = demoMode ? true : isConnected;
   const currentFaces = (liveMetrics?.faces ?? []) as FaceOverlay[];
+
+  const attachDemoVideo = useCallback((el: HTMLVideoElement | null) => {
+    setVideoEl(el);
+  }, []);
 
   useEngagementSocket(sessionId);
 
   // Wire the gaze overlay canvas
   useGazeOverlay(canvasRef, videoEl, currentFaces);
 
-  // ── Demo simulator ──────────────────────────────────────────────────────
+  // ── Demo simulator (fallback only — see useDemoReel) ────────────────────
   useEffect(() => {
-    if (!demoMode) return;
+    if (!demoMode || !reel.unavailable) return;
     const id = setInterval(() => {
       tickRef.current += 1;
       const m = makeDemoMetrics(tickRef.current);
@@ -105,7 +115,7 @@ export default function TeacherDashboard() {
       setDemoHistory(prev => [...prev, m].slice(-40));
     }, 1500);
     return () => clearInterval(id);
-  }, [demoMode]);
+  }, [demoMode, reel.unavailable]);
 
   // ── Camera start ────────────────────────────────────────────────────────
   const startCamera = useCallback(async (sid: string) => {
@@ -170,7 +180,9 @@ export default function TeacherDashboard() {
           <div className="flex items-center gap-1.5">
             <span className={`w-2 h-2 rounded-full ${connected ? 'bg-green-400 animate-pulse' : 'bg-red-500'}`} />
             <span className="text-xs text-gray-400">
-              {demoMode ? 'Demo (simulated)' : connected ? 'Live' : 'Reconnecting…'}
+              {demoMode
+                ? (usingReel ? 'Demo · recorded lesson' : 'Demo (simulated)')
+                : connected ? 'Live' : 'Reconnecting…'}
             </span>
           </div>
         </div>
@@ -229,11 +241,17 @@ export default function TeacherDashboard() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
 
           {/* Camera Preview with canvas overlay */}
-          <div className="bg-gray-900 border border-gray-800 rounded-2xl overflow-hidden relative" style={{ minHeight: 240 }}>
+          {/* 16:9 is load-bearing: the overlay canvas is stretched to this box,
+              so the box must match the source frame's aspect or the boxes drift
+              off the faces. */}
+          <div className="bg-gray-900 border border-gray-800 rounded-2xl overflow-hidden relative aspect-video" style={{ minHeight: 240 }}>
             <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5 bg-gray-950/70 backdrop-blur px-2.5 py-1 rounded-lg">
               <span className={`w-1.5 h-1.5 rounded-full ${cameraActive || demoMode ? 'bg-green-400 animate-pulse' : 'bg-gray-600'}`} />
               <span className="text-xs text-gray-300">
-                {demoMode ? 'Demo · AI Overlay' : cameraActive ? 'Live · Gaze Tracking' : 'No Camera'}
+                {usingReel
+                  ? `${reel.segment ?? 'Recorded lesson'}${reel.segmentNote ? ` · ${reel.segmentNote}` : ''}`
+                  : demoMode ? 'Demo · AI Overlay'
+                  : cameraActive ? 'Live · Gaze Tracking' : 'No Camera'}
               </span>
             </div>
 
@@ -247,8 +265,25 @@ export default function TeacherDashboard() {
               style={{ borderRadius: 12 }}
             />
 
-            {/* Demo static placeholder (canvas draws over this) */}
-            {demoMode && (
+            {/* Demo reel: real classroom footage, overlay drawn by the canvas above */}
+            {usingReel && (
+              <video
+                ref={attachDemoVideo}
+                src="/demo/reel.mp4"
+                autoPlay
+                loop
+                muted
+                playsInline
+                /* No object-fit class: the default `fill` maps the frame onto
+                   the box exactly as the canvas above is mapped, which is what
+                   keeps the two in register. */
+                className="absolute inset-0 w-full h-full"
+                style={{ borderRadius: 12 }}
+              />
+            )}
+
+            {/* Fallback when public/demo is missing — canvas draws over this */}
+            {demoMode && reel.unavailable && (
               <div className="absolute inset-0 bg-gray-900 flex items-center justify-center">
                 <div className="grid grid-cols-3 gap-4 p-4">
                   {Array.from({ length: 6 }, (_, i) => (
@@ -315,7 +350,11 @@ export default function TeacherDashboard() {
         </div>
 
         <p className="text-xs text-gray-600 text-center">
-          {demoMode ? 'Session: demo (simulated · gaze overlay active)' : `Session ID: ${sessionId}`}
+          {demoMode
+            ? usingReel
+              ? `Demo · recorded footage (${reel.sourceClip ?? '—'}) replayed with the pipeline output it produced — head pose only at this face size`
+              : 'Session: demo (simulated · gaze overlay active)'
+            : `Session ID: ${sessionId}`}
         </p>
       </div>
     </main>
