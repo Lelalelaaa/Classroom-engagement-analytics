@@ -328,7 +328,10 @@ export default function TeacherDashboard() {
           <div className="lg:col-span-2 grid grid-cols-2 gap-4 content-start">
             <KPICard label="Students Detected"  value={liveMetrics?.detected_count ?? '—'} />
             <KPICard label="Engaged Students"   value={liveMetrics ? `${liveMetrics.engaged_count}/${liveMetrics.tracked_count}` : '—'} accent="green" />
-            <KPICard label="Tracked / Detected" value={liveMetrics ? `${liveMetrics.tracked_count}/${liveMetrics.student_count}` : '—'} accent="yellow" />
+            {/* detected_count, not student_count: the latter counts tracks the
+                tracker is still holding through a detector miss, so it can read
+                above the number of people actually on screen. */}
+            <KPICard label="Tracked / Detected" value={liveMetrics ? `${liveMetrics.tracked_count}/${liveMetrics.detected_count}` : '—'} accent="yellow" />
             <KPICard label="Class Engagement"   value={liveMetrics ? `${liveMetrics.class_engagement.toFixed(0)}%` : '—'} accent="indigo" />
           </div>
         </div>

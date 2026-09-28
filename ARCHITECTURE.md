@@ -220,33 +220,42 @@
 ## Scope & Engagement Definition
 
 **Scope: Gaze only.**
-- Emotion and yawn detection were removed.
+- Emotion and yawn detection were removed (75% of survey respondents confirmed gaze is a reliable signal).
 - Engagement is defined by **where a student is looking** (head pose relative to calibrated "looking at board" reference).
 - See [`ENGAGEMENT-MODEL-DECISIONS.md`](ENGAGEMENT-MODEL-DECISIONS.md) for historical context.
+
+**Empirically Validated Design:** This architecture is grounded in a 123-participant survey (Term III end-of-term report):
+- **Desk-work state is critical**: Students look at notebooks (3.74/5) exactly as often as at the teacher during engagement. Teachers misread desk-work risk at 3.23/5. A binary system would fail.
+- **Calibration removes seat-position bias**: 78.6% of students found 5-second calibration acceptable; 75% said it increased trust in fairness.
+- **Privacy boundaries are non-negotiable**: 92.9% want instant deletion; 92.9% want occluded faces marked "unknown", not guessed.
 
 **Per-student state machine:**
 ```
   ┌──────────────┐
   │  on_task     │  (looking at board / front)
+  │              │  ✅ Matches teacher observation
   └──────┬───────┘
          │ hysteresis
          ▼
   ┌──────────────┐
-  │  desk_work   │  (looking down / side)
+  │  desk_work   │  (looking down / side during note-taking)
+  │              │  ✅ 3.74/5 frequency during genuine engagement
   └──────┬───────┘
          │ hysteresis
          ▼
   ┌──────────────┐
   │  off_task    │  (not looking at instruction area)
+  │              │  ✅ 84.6% teachers agree context matters
   └──────┬───────┘
          │
          ▼
   ┌──────────────┐
   │  unknown     │  (face not detected)
+  │              │  ✅ 92.9% want "unknown", not scored zero
   └──────────────┘
 ```
 
-**Coverage:** `unknown` is excluded from both numerator and denominator in the engagement ratio. Surfaced separately as a diagnostic.
+**Coverage:** `unknown` is excluded from both numerator and denominator in the engagement ratio. Surfaced separately as a diagnostic. This design choice was validated by 92.9% of survey respondents who wanted occluded faces reported honestly rather than guessed.
 
 ## Privacy Invariant
 

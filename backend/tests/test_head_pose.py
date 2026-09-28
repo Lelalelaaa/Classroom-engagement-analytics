@@ -32,8 +32,16 @@ def test_yaw_is_recovered():
 
 
 def test_looking_down_is_positive_pitch():
-    """The desk-work state depends on this sign; a flip would invert it."""
-    pose = pose_from_matrix(_matrix(_rx(-15)))
+    """
+    The desk-work state depends on this sign; a flip would invert it.
+
+    The premise — that a head tilted down appears as a POSITIVE rotation about
+    X in MediaPipe's transform matrix — is measured, not assumed: on the
+    single-condition clips in testing/, students writing at their desks came
+    back 18-32 deg more positive on this axis than the same students facing
+    the board, in every seat.
+    """
+    pose = pose_from_matrix(_matrix(_rx(15)))
     assert pose.pitch > 0
 
 

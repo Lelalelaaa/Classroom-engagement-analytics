@@ -6,7 +6,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ReLi — real-time, privacy-preserving classroom engagement analytics. Monorepo: `backend/` (FastAPI + CV pipeline), `frontend/` (Next.js 14 App Router), `infra/` (Docker Compose + nginx).
 
-**Scope: gaze only.** Emotion and yawn detection were removed. Engagement is defined by where a student is looking, measured as head pose relative to that student's own calibrated "looking at the board" reference. See `ENGAGEMENT-MODEL-DECISIONS.md` and the recovery plan for why.
+**Scope: gaze only.** Emotion and yawn detection were removed. Engagement is defined by where a student is looking, measured as head pose relative to that student's own calibrated "looking at the board" reference.
+
+**Empirically Validated (Term III):** All core design decisions are grounded in a 123-participant survey (71 students, 52 teachers):
+- The desk-work state: students look at notebooks (3.74/5) as often as at the teacher during genuine engagement
+- The calibration step: 78.6% found it acceptable; 75% said it builds trust
+- The privacy boundary: 92.9% want instant in-memory deletion; 92.9% want occluded faces marked "unknown"
+- Live dashboard priority: 57.7% of teachers want real-time monitoring (not post-class reports)
+- Gaze as primary signal: 75% of students confirm teachers use head orientation to read attention
+
+See the [end-of-term progress report](Virtubis_Internship_Term_III_Progress_Report_ReLi.pdf) for full analysis, or `ENGAGEMENT-MODEL-DECISIONS.md` for historical context.
 
 ## Commands
 

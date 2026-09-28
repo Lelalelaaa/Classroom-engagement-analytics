@@ -11,6 +11,8 @@ Sign convention used throughout the pipeline:
     yaw   > 0  → subject turned toward the camera's right
     pitch > 0  → subject looking DOWN   (this is what separates desk-work from off-task)
     roll  > 0  → subject's head tilted clockwise in the image
+
+The pitch direction is measured, not assumed — see the note in pose_from_matrix.
 """
 import logging
 from dataclasses import dataclass
@@ -57,14 +59,19 @@ def pose_from_matrix(matrix) -> Optional[HeadPose]:
 
     x_deg, y_deg, z_deg = (float(v) for v in euler)
 
-    # MediaPipe's camera space is Y-up / Z-toward-viewer, so a downward head
-    # tilt comes back as a negative rotation about X. Flip it so that
-    # "positive pitch means looking down" holds for the desk-work rule.
-    # TODO: assumed sign convention — confirm against the first annotated
-    # recording (eval/verify_pose_signs.py) before trusting desk-work labels.
+    # A downward head tilt comes back as a POSITIVE rotation about X in the
+    # matrices MediaPipe actually returns, so x_deg is passed through to keep
+    # "positive pitch means looking down" for the desk-work rule.
+    #
+    # Verified on footage rather than assumed: across the three single-condition
+    # clips in testing/, per-seat median pitch was +6..+9 deg with students
+    # facing the board and -12..-23 deg with students writing at their desks —
+    # i.e. the previous `-x_deg` inverted the convention in all 5 of 5 seats,
+    # which made desk-work students fail the `dev_pitch > desk_work_pitch_deg`
+    # test and be reported as plain on_task.
     return HeadPose(
         yaw=_wrap180(y_deg),
-        pitch=_wrap180(-x_deg),
+        pitch=_wrap180(x_deg),
         roll=_wrap180(z_deg),
     )
 
