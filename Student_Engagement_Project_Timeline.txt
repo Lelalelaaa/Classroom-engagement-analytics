@@ -1,0 +1,44 @@
+6.2 PROJECT TIMELINE AND MILESTONES
+
+The 15-week plan combines the project’s existing objectives with human data annotation and evaluation of the student engagement monitoring system. Both workstreams will progress in parallel during one scheduled session each week.
+
+WEEK / PHASE | MILESTONE | SUCCESS INDICATOR
+
+Weeks 1–3
+Milestone: Figma prototyping and survey preparation (Obj. 3); review the ML pipeline, select testing videos, and draft the annotation guideline.
+Success indicator: Interactive prototype completed; testing videos selected and annotation guideline drafted.
+
+Weeks 4–6
+Milestone: Teacher usability testing (Obj. 3); pilot the annotation process, refine the guideline, and begin human annotation.
+Success indicator: Teacher feedback collected; annotation method finalized and human labeling started.
+
+Weeks 7–9
+Milestone: Dashboard frontend development (Obj. 1); complete human annotation and check agreement between annotators.
+Success indicator: Teacher and admin dashboards integrated with WebSocket metrics; annotated dataset and agreement results completed.
+
+Weeks 10–12
+Milestone: Data collection and threshold tuning (Obj. 2); evaluate the existing ML system and an external AI model.
+Success indicator: Classroom footage evaluated; thresholds reviewed and human, ML, and external AI results aligned.
+
+Weeks 13–15
+Milestone: Technical paper and capstone write-up (Obj. 4); complete statistical analysis and error review.
+Success indicator: Evaluation findings documented; final paper reviewed and presentation prepared.
+
+PARALLEL WORKSTREAM: ANNOTATION AND MODEL EVALUATION
+
+Weeks 1–3: Review and freeze the existing system baseline; select approved testing videos and prepare annotation rules.
+Weeks 4–6: Pilot human labeling, refine the rubric, and start annotation.
+Weeks 7–9: Complete annotation, measure annotator agreement, and resolve disagreements.
+Weeks 10–12: Run the project model and external AI on the same approved clips; align outputs with human labels.
+Weeks 13–15: Compare performance, analyze errors, and document findings and limitations.
+
+EXPECTED DELIVERABLES
+
+• Interactive prototype and teacher feedback
+• Integrated teacher/admin dashboards
+• Human-annotated dataset
+• ML and external AI comparison
+• Statistical evaluation and error analysis
+• Final technical paper and capstone presentation
+
+Note: Each week represents one dedicated work session. The two workstreams are planned to progress in parallel. Testing videos should only be uploaded to external AI services when the required consent and institutional approvals are in place.

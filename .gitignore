@@ -33,9 +33,19 @@ Thumbs.db
 backend/models/**/*.onnx
 backend/app/pipeline/weights/*.onnx
 backend/app/pipeline/*.task
+backend/models/**/*.task
+backend/models/**/*.pt
 
 # Consented classroom recordings — offline validation only, never committed
+frontend/public/annotation/
 backend/recordings/
 backend/annotations/
 backend/eval/out/
 backend/eval/ratings/
+
+# Local downloads and installers — never part of the project
+*.exe
+*.msi
+*.torrent
+/download.svg
+backend/package-lock.json

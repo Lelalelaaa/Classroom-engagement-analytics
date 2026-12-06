@@ -1,4 +1,4 @@
-import type { RatingConfidence, SegmentRating } from './types';
+import type { AnnotationJob, AnnotationJobSummary, AnnotationRow, RatingConfidence, SegmentRating } from './types';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000';
 
@@ -50,4 +50,23 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(body),
   }),
+
+  // Per-frame annotation (offline research labels)
+  listAnnotationJobs: () =>
+    apiFetch<AnnotationJobSummary[]>('/api/eval/annotation-jobs'),
+
+  getAnnotationJob: (jobId: string) =>
+    apiFetch<AnnotationJob>(`/api/eval/annotation-jobs/${encodeURIComponent(jobId)}`),
+
+  saveAnnotationLabels: (jobId: string, rows: AnnotationRow[]) =>
+    apiFetch<{ saved: number; path: string }>(`/api/eval/annotation-jobs/${encodeURIComponent(jobId)}/labels`, {
+      method: 'PUT',
+      body: JSON.stringify({ rows }),
+    }),
 };
+
+export const annotationFrameUrl = (jobId: string, filename: string) =>
+  `${BASE}/api/eval/annotation-jobs/${encodeURIComponent(jobId)}/frames/${encodeURIComponent(filename)}`;
+
+export const annotationCsvUrl = (jobId: string) =>
+  `${BASE}/api/eval/annotation-jobs/${encodeURIComponent(jobId)}/csv`;

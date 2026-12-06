@@ -75,6 +75,41 @@ export interface ClassroomSummary {
   sessions_today: number;
 }
 
+// ── Per-frame annotation (offline: research annotator labels sampled frames) ──
+export type AnnotationLabel = 'on_board' | 'desk_work' | 'off_board' | 'not_visible';
+
+export interface AnnotationRow {
+  frame_idx: number;
+  student_id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label: AnnotationLabel | '';
+  row: number | null;
+  box_idx: number | null;
+}
+
+export interface AnnotationFrameRef {
+  frame_idx: number;
+  filename: string;
+}
+
+export interface AnnotationJobSummary {
+  id: string;
+  frames: number;
+  rows: number;
+  labeled: number;
+}
+
+export interface AnnotationJob {
+  id: string;
+  rows: AnnotationRow[];
+  frames: AnnotationFrameRef[];
+  frame_width: number;
+  frame_height: number;
+}
+
 // ── Model feedback (offline: teacher rates a recorded lesson) ────────────────
 export type SegmentRating = 'focused' | 'mixed' | 'off';
 export type RatingConfidence = 'sure' | 'unsure';

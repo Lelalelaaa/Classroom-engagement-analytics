@@ -78,6 +78,8 @@ class Scorer:
         fp = sum(1 for c in scored if c.truth not in ATTENTIVE_STATES and c.predicted in ATTENTIVE_STATES)
         fn = sum(1 for c in scored if c.truth in ATTENTIVE_STATES and c.predicted not in ATTENTIVE_STATES)
 
+        tn = sum(1 for c in scored if c.truth not in ATTENTIVE_STATES and c.predicted not in ATTENTIVE_STATES)
+
         precision = tp / (tp + fp) if (tp + fp) else None
         recall = tp / (tp + fn) if (tp + fn) else None
         f1 = (
@@ -86,12 +88,31 @@ class Scorer:
             else None
         )
 
+        # Binary F1 scores the attentive class only, so on a clip that is 96%
+        # on-task "always engaged" already scores 0.98 — it cannot see a model
+        # that never flags anyone. Balanced accuracy and MCC treat the off-task
+        # rows as a class in their own right and are the numbers to read when
+        # the classes are this lopsided.
+        off_task_precision = tn / (tn + fn) if (tn + fn) else None
+        off_task_recall = tn / (tn + fp) if (tn + fp) else None
+        balanced_accuracy = (
+            (recall + off_task_recall) / 2
+            if recall is not None and off_task_recall is not None
+            else None
+        )
+        mcc_denom = ((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn)) ** 0.5
+        mcc = (tp * tn - fp * fn) / mcc_denom if mcc_denom else None
+
         return {
             "n_scored":  len(scored),
             "accuracy":  round(correct / len(scored), 4),
             "precision": None if precision is None else round(precision, 4),
             "recall":    None if recall is None else round(recall, 4),
             "binary_f1": None if f1 is None else round(f1, 4),
+            "off_task_precision": None if off_task_precision is None else round(off_task_precision, 4),
+            "off_task_recall":    None if off_task_recall is None else round(off_task_recall, 4),
+            "balanced_accuracy":  None if balanced_accuracy is None else round(balanced_accuracy, 4),
+            "mcc":       None if mcc is None else round(mcc, 4),
             "confusion": {t: dict(p) for t, p in confusion.items()},
         }
 

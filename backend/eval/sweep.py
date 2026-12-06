@@ -21,12 +21,18 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from app.config import settings                                   # noqa: E402
 from app.pipeline.engagement_engine import AttentionConfig        # noqa: E402
-from eval.run_eval import Record, score_records                   # noqa: E402
-from eval.tuning import TUNED_FIELDS, candidate_configs           # noqa: E402
+from eval.run_eval import Record, load_seat_references, score_records                   # noqa: E402
+from eval.tuning import candidate_configs                       # noqa: E402
+
+# Only these fields change a per-frame prediction. desk_work_weight and
+# on_task_floor act on windowed ratios, which the per-frame Scorer never reads,
+# so fitting them here would emit arbitrary values into the tuned config.
+SCORE_FIELDS: tuple[str, ...] = ("yaw_enter_deg", "yaw_exit_deg", "desk_work_pitch_deg")
 
 
-def _f1(report: dict) -> float:
-    value = report.get("overall", {}).get("binary_f1")
+def _objective(report: dict, metric: str) -> float:
+    """Higher is better; a metric the clip cannot compute scores worst."""
+    value = report.get("overall", {}).get(metric)
     return value if value is not None else -1.0
 
 
@@ -36,6 +42,15 @@ def main() -> int:
     parser.add_argument("jsonl", help="extract cache from run_eval.py")
     parser.add_argument("annotations", help="ground-truth annotations.csv (kept for provenance)")
     parser.add_argument("--calibrate", choices=("video-start", "oracle"), default="video-start")
+    parser.add_argument("--references-from",
+                        help="cache from another clip of the same session; takes per-seat "
+                             "references from its on_board frames (overrides --calibrate)")
+    parser.add_argument("--reference-label", default="on_board")
+    parser.add_argument("--metric", choices=("mcc", "balanced_accuracy", "binary_f1"),
+                        default="mcc",
+                        help="objective to maximise (default: mcc). binary_f1 only "
+                             "scores the attentive class, so on a clip with few off-task "
+                             "rows it rewards a model that never flags anyone")
     parser.add_argument("--out", help="write the winning fields here as YAML")
     parser.add_argument("--report", help="write the full before/after JSON here")
     args = parser.parse_args()
@@ -44,30 +59,42 @@ def main() -> int:
     if not records:
         raise SystemExit(f"empty cache: {args.jsonl}")
 
+    seat_references = None
+    if args.references_from:
+        seat_references = load_seat_references(args.references_from, args.reference_label)
+        if not seat_references:
+            raise SystemExit(f"no {args.reference_label!r} samples in {args.references_from}")
+    calibration = "shared-references" if seat_references else args.calibrate
+
     base = AttentionConfig.from_settings(settings)
-    base_report = score_records(records, base, args.calibrate, base.calibration_seconds)
-    base_f1 = _f1(base_report)
+    base_report = score_records(records, base, args.calibrate, base.calibration_seconds, seat_references)
+    base_f1 = _objective(base_report, args.metric)
 
     best_config, best_report, best_f1 = base, base_report, base_f1
     considered = 1
-    for candidate in candidate_configs(base):
+    for candidate in candidate_configs(base, fields=SCORE_FIELDS):
         considered += 1
-        report = score_records(records, candidate, args.calibrate, candidate.calibration_seconds)
-        f1 = _f1(report)
+        report = score_records(records, candidate, args.calibrate, candidate.calibration_seconds, seat_references)
+        f1 = _objective(report, args.metric)
         if f1 > best_f1:
             best_config, best_report, best_f1 = candidate, report, f1
 
-    overrides = {f: getattr(best_config, f) for f in TUNED_FIELDS}
+    overrides = {f: getattr(best_config, f) for f in SCORE_FIELDS}
     summary = {
         "considered_configs": considered,
-        "calibration": args.calibrate,
+        "calibration": calibration,
         "annotations": args.annotations,
+        "metric": args.metric,
         "baseline": {
             "binary_f1": base_report["overall"].get("binary_f1"),
+            "balanced_accuracy": base_report["overall"].get("balanced_accuracy"),
+            "mcc": base_report["overall"].get("mcc"),
             "accuracy": base_report["overall"].get("accuracy"),
         },
         "tuned": {
             "binary_f1": best_report["overall"].get("binary_f1"),
+            "balanced_accuracy": best_report["overall"].get("balanced_accuracy"),
+            "mcc": best_report["overall"].get("mcc"),
             "accuracy": best_report["overall"].get("accuracy"),
         },
         "overrides": overrides,
@@ -76,14 +103,14 @@ def main() -> int:
 
     print(json.dumps(summary, indent=2))
     if summary["unchanged"]:
-        print("\n[sweep] no grid config beat the baseline F1 — thresholds left as they are")
+        print(f"\n[sweep] no grid config beat the baseline {args.metric} — thresholds left as they are")
 
     if args.out:
         import yaml
         os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write("# Generated by eval/sweep.py — per-frame ground-truth labels.\n")
-            fh.write(f"# baseline binary_f1 {base_f1:.4f} -> tuned {best_f1:.4f}\n")
+            fh.write(f"# baseline {args.metric} {base_f1:.4f} -> tuned {best_f1:.4f}\n")
             yaml.safe_dump(overrides, fh, sort_keys=True)
         print(f"[sweep] overrides -> {args.out}")
     if args.report:
