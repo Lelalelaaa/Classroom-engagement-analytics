@@ -113,6 +113,9 @@ buttons every five minutes. Both refit the same handful of fields
 | `tuning.py` | shared search grid, rating bands, CSV loader |
 | `metrics.py` / `annotations.py` | scoring and label loading |
 | `posture_crossval.py` | independent posture/motion proxy on face-anonymised frames; Pearson r + MAE vs ReLi (see below) |
+| `render_demo.py` | burn the live pipeline's overlay (and, optionally, body skeletons) into a demo reel |
+| `pose_overlay.py` | demo-only per-student PoseLandmarker pass used by `render_demo.py` |
+| `requirements-render.txt` | `imageio-ffmpeg` for the renderer; not for the server image |
 | `configs/baseline.yaml` | the current assumptions, written out explicitly |
 | `configs/tuned.yaml` | fitted overrides — committed, loaded via `ATTENTION_CONFIG_PATH` |
 | `out/` | extraction caches and reports (gitignored) |
@@ -172,3 +175,29 @@ Reading the result:
   r = +0.55 (`--pose-input raw`, which redacts straight after pose and before
   anything else, the same boundary as the live pipeline). Choose deliberately
   and report which one you used.
+
+## Demo reel (`render_demo.py`)
+
+```
+uv pip install -r eval/requirements-render.txt
+
+python eval/render_demo.py --out eval/out/reli-bodypose-demo.mp4
+```
+
+`--preset annotated` (default) cuts three segments out of the consented clips:
+calibration from `IMG_6585` 0–10 s, desk work from `IMG_6586` 120–135 s, and
+off-task from `IMG_6587` 265–285 s — the densest window where the face
+landmarker loses turned-away students. `--preset testing` keeps the original
+single-condition clips.
+
+`--body-pose` (default on) draws a MediaPipe PoseLandmarker skeleton per
+student and, when facial landmarks are lost, substitutes a coarse yaw from the
+nose-vs-shoulder offset so the student stays measured instead of falling to
+`unknown`. **This fallback exists only in the renderer.** It is not wired into
+`FrameDistributor`, and the footer counter is descriptive, not an accuracy
+measurement. The closing card says `PROTOTYPE` for that reason.
+
+The head references and the body references are both frozen in the calibration
+window and pinned to seats across cuts, so the same five students keep their
+own baselines for the whole reel. `--no-body-pose` renders the reel with the
+face-only pipeline for comparison, and `--end-card 0` drops the closing frame.

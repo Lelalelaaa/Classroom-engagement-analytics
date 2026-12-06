@@ -4,10 +4,26 @@ Render a demo reel with the live pipeline's own overlay burned in.
 
     python eval/render_demo.py --out eval/out/reli-demo.mp4
 
-Takes the single-condition clips in ../testing (one per engagement state, named
-for the state they show) and replays them through the real pipeline — YuNet,
-the tracker, MediaPipe head pose, the eye-gaze budget and AttentionEngine — then
-draws what the dashboard would be showing and encodes it to a single file.
+Two presets. `testing` replays the single-condition clips (one per engagement
+state, named for the state they show). `annotated` (default) uses the three
+consented classroom clips, whose segments are chosen from the annotation
+timeline rather than guessed:
+
+    CALIBRATION  IMG_6585   0-10 s   everyone looking at the board
+    DESK WORK    IMG_6586 120-135 s  writing at their notebooks
+    OFF TASK     IMG_6587 265-285 s  turned away; face landmarks drop out
+
+The reel is replayed through the real pipeline — YuNet, the tracker, MediaPipe
+head pose, the eye-gaze budget and AttentionEngine — then draws what the
+dashboard would be showing and encodes it to a single file.
+
+Demo-only body pose. With `--body-pose` (on by default) each student also gets
+a MediaPipe PoseLandmarker pass on an expanded face crop. The skeleton is drawn, and when facial landmarks are lost on a
+turned-away student the body supplies a coarse yaw so the student stays
+measured instead of falling to `unknown`. That fallback exists only in this
+renderer: the serving pipeline does not do it yet, so the reel is tagged
+prototype. Nothing here is an accuracy claim; the on-screen counter is
+descriptive, not a score.
 
 Two properties make it a demo rather than a video edit:
 
@@ -47,9 +63,25 @@ from app.pipeline.head_pose import HeadPose, angular_deviation, pose_from_matrix
 from app.pipeline.mediapipe_init import FacePipelineConfig         # noqa: E402
 from app.pipeline.tracker import FaceTracker                       # noqa: E402
 from app.pipeline.yunet_detector import YuNetDetector              # noqa: E402
+from eval.pose_overlay import (                                    # noqa: E402
+    BodyPose, BodyPoseEstimator, draw_skeleton,
+)
 
 PROCESS_FPS = 2.0
 CLIPS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "testing"))
+ANNOTATED_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "public", "annotation")
+)
+
+# Body pose is a coarse yaw proxy, not a head-pose estimate. The nose offset
+# from the shoulder midline, in shoulder widths, is converted to degrees with
+# BODY_DEG_PER_WIDTH chosen so that BODY_OFF_ENTER_WIDTHS lands exactly on the
+# attention model's 25 deg yaw entry threshold. That keeps the fallback's
+# decision boundary in the same place as the face model's while leaving the
+# hysteresis exit at 32 deg (0.32 widths) untouched. Demo constants; they have
+# not been fitted, and the reel does not claim they are accurate.
+BODY_DEG_PER_WIDTH = 100.0
+BODY_OFF_ENTER_WIDTHS = 0.25
 
 # BGR. Deliberately also distinguished by the text label on every box, so the
 # reel does not depend on colour alone to be readable on a projector.
@@ -87,6 +119,7 @@ class Overlay:
     """The last computed pipeline result, held between inference passes."""
     faces: list
     metrics: dict
+    recovered_total: int = 0   # students kept measurable by body pose, this reel
 
 
 # ── pipeline ──────────────────────────────────────────────────────────────────
@@ -94,7 +127,7 @@ class Overlay:
 class DemoPipeline:
     """The live pipeline's stages, driven frame by frame instead of over a WS."""
 
-    def __init__(self, config: AttentionConfig):
+    def __init__(self, config: AttentionConfig, body_pose: bool = True):
         self.config = config
         self.detector = YuNetDetector(
             settings.YUNET_MODEL_PATH,
@@ -112,12 +145,19 @@ class DemoPipeline:
         )
         self.engine = AttentionEngine(config)
         self.gaze_model = self._load_gaze_model()
+        self.body_model = BodyPoseEstimator() if body_pose else None
         self._gaze_cache: dict[int, tuple[float, float]] = {}
         self._gaze_seen_at: dict[int, int] = {}
         self._pass_idx = 0
         # Calibrated references pinned to where the student was sitting, as
         # (centre_x, centre_y, face_w, reference). See _ensure_reference.
         self._seat_refs: list[tuple[float, float, float, HeadPose]] = []
+        # Body-pose mirrors of the above: nose offsets sampled during the
+        # calibration window, then pinned to seats like the head references.
+        self._body_calib: dict[int, list[float]] = {}
+        self._seat_body_refs: list[tuple[float, float, float, float]] = []
+        self._body_ref_by_track: dict[int, float] = {}
+        self.recovered_total = 0
         self._rebind_next = False
 
     @staticmethod
@@ -157,6 +197,21 @@ class DemoPipeline:
         for track_id, det in tracked:
             self._ensure_reference(track_id, det)
             pose = self._head_pose(frame, det)
+            face_pose_ok = pose is not None
+
+            body = self.body_model.estimate(frame, det) if self.body_model else None
+            body_used = False
+            if body is not None and body.posture is not None:
+                if self.engine.is_calibrating:
+                    # Sample this student's own "on board" body pose while the
+                    # calibration window is running, exactly as the face model
+                    # samples its reference.
+                    self._body_calib.setdefault(track_id, []).append(
+                        body.posture.nose_ratio
+                    )
+                if pose is None:
+                    pose = self._body_head_pose(track_id, body)
+                    body_used = pose is not None
 
             gaze = None
             if track_id in want_gaze:
@@ -170,11 +225,19 @@ class DemoPipeline:
                     gaze = None
             if gaze is None:
                 gaze = self._gaze_cache.get(track_id)
+            if body_used:
+                # Eye gaze needs a readable face. A cached value from before the
+                # student turned away would undo the whole point of the fallback.
+                gaze = None
 
             student = self.engine.observe(
                 track_id=track_id, now=now, head_pose=pose,
-                gaze=gaze, face_px=det.size_px,
+                gaze=gaze,
+                face_px=(det.size_px if not body_used
+                         else max(det.size_px, self.config.min_face_px)),
             )
+            if body_used:
+                self.recovered_total += 1
             yaw_dev, pitch_dev = self._deviation(student, pose)
             faces.append({
                 "bbox": (det.x, det.y, det.w, det.h),
@@ -186,12 +249,22 @@ class DemoPipeline:
                 "ratio": student.on_task_ratio(
                     now, self.config.window_seconds, self.config.desk_work_weight
                 ),
-                "has_gaze": gaze is not None and det.size_px >= self.config.min_face_px_for_gaze,
+                "has_gaze": (gaze is not None
+                             and det.size_px >= self.config.min_face_px_for_gaze),
                 "calibrated": student.is_calibrated,
+                "face_pose": face_pose_ok,
+                "body_source": body_used,
+                "hand_raised": bool(body.posture.hand_raised)
+                               if body is not None and body.posture is not None else False,
+                "body": body,
             })
 
         self._forget_dropped_tracks()
-        return Overlay(faces=faces, metrics=self.engine.class_metrics(now))
+        return Overlay(
+            faces=faces,
+            metrics=self.engine.class_metrics(now),
+            recovered_total=self.recovered_total,
+        )
 
     def request_rebind(self) -> None:
         """Tell the next pass that a splice just happened."""
@@ -248,8 +321,23 @@ class DemoPipeline:
                 self.engine.drop(tid)
                 self._gaze_cache.pop(tid, None)
                 self._gaze_seen_at.pop(tid, None)
+                self._body_ref_by_track.pop(tid, None)
 
         return len(taken_tracks)
+
+    @staticmethod
+    def _nearest_seat(cx: float, cy: float, det_w: float, seats) -> Optional[object]:
+        """The seat value nearest (cx, cy), or None beyond two face-widths."""
+        best, best_dist = None, None
+        for sx, sy, sw, value in seats:
+            dist = ((cx - sx) ** 2 + (cy - sy) ** 2) ** 0.5
+            # A student leaning over a desk moves roughly a face-height; two
+            # face-widths is comfortably inside the gap to the next chair.
+            if dist > 2.0 * max(sw, det_w):
+                continue
+            if best_dist is None or dist < best_dist:
+                best, best_dist = value, dist
+        return best
 
     def pin_references_to_seats(self, tracked) -> int:
         """
@@ -267,6 +355,9 @@ class DemoPipeline:
         is one continuous stream in which nobody teleports. Pinning the
         reference to the seat encodes the thing that is actually true of this
         footage — same five students, same five chairs, all three clips.
+
+        Body-pose references are pinned the same way, from the nose offsets
+        sampled during the same window.
         """
         self._seat_refs = [
             (det.x + det.w / 2.0, det.y + det.h / 2.0, float(det.w), student.reference)
@@ -274,6 +365,18 @@ class DemoPipeline:
             if (student := self.engine.students.get(track_id)) is not None
             and student.reference is not None
         ]
+
+        self._seat_body_refs = [
+            (det.x + det.w / 2.0, det.y + det.h / 2.0, float(det.w),
+             float(np.median(self._body_calib[track_id])))
+            for track_id, det in tracked
+            if self._body_calib.get(track_id)
+        ]
+        for track_id, _ in tracked:
+            samples = self._body_calib.get(track_id)
+            if samples:
+                self._body_ref_by_track[track_id] = float(np.median(samples))
+        self._body_calib.clear()
         return len(self._seat_refs)
 
     def _ensure_reference(self, track_id: int, det) -> None:
@@ -283,20 +386,46 @@ class DemoPipeline:
         student = self.engine.students.setdefault(
             track_id, StudentAttention(track_id=track_id)
         )
-        if student.reference is not None:
-            return
         cx, cy = det.x + det.w / 2.0, det.y + det.h / 2.0
-        best, best_dist = None, None
-        for sx, sy, sw, reference in self._seat_refs:
-            dist = ((cx - sx) ** 2 + (cy - sy) ** 2) ** 0.5
-            # A student leaning over a desk moves roughly a face-height; two
-            # face-widths is comfortably inside the gap to the next chair.
-            if dist > 2.0 * max(sw, det.w):
-                continue
-            if best_dist is None or dist < best_dist:
-                best, best_dist = reference, dist
-        if best is not None:
-            student.reference = best
+        if student.reference is None:
+            reference = self._nearest_seat(cx, cy, det.w, self._seat_refs)
+            if reference is not None:
+                student.reference = reference
+        if track_id not in self._body_ref_by_track and self._seat_body_refs:
+            body_ref = self._nearest_seat(cx, cy, det.w, self._seat_body_refs)
+            if body_ref is None:
+                # A seat the calibration window did not see: fall back to the
+                # class median body offset rather than inventing a zero.
+                body_ref = float(np.median([r for *_, r in self._seat_body_refs]))
+            self._body_ref_by_track[track_id] = float(body_ref)
+
+    def _body_head_pose(self, track_id: int, body: BodyPose) -> Optional[HeadPose]:
+        """
+        Turn a body nose offset into the pose the attention engine expects.
+
+        `AttentionEngine.observe` subtracts this student's face reference from
+        whatever head pose it is given, so the synthetic pose adds that
+        reference back. The deviation the engine computes is then exactly the
+        body-derived deviation, and the body fallback lands on the same
+        hysteresis thresholds as the face model instead of double-subtracting
+        a bias it never had.
+        """
+        ref_nose = self._body_ref_by_track.get(track_id)
+        if ref_nose is None or body.posture is None:
+            return None
+        student = self.engine.students.get(track_id)
+        face_ref = student.reference if student is not None else None
+        dev = float(np.clip(
+            (body.posture.nose_ratio - ref_nose) * BODY_DEG_PER_WIDTH, -80.0, 80.0
+        ))
+        return HeadPose(
+            yaw=(face_ref.yaw if face_ref is not None else 0.0) + dev,
+            # Body pitch is not trustworthy here (the shoulder line is close to
+            # horizontal for a seated student), so it contributes nothing and
+            # cannot accidentally trigger the desk-work rule.
+            pitch=(face_ref.pitch if face_ref is not None else 0.0),
+            roll=0.0,
+        )
 
     def _select_gaze_targets(self, tracked) -> set:
         """Round-robin the stalest eligible faces, as the live path does."""
@@ -339,6 +468,7 @@ class DemoPipeline:
                 self.engine.drop(track_id)
                 self._gaze_cache.pop(track_id, None)
                 self._gaze_seen_at.pop(track_id, None)
+                self._body_ref_by_track.pop(track_id, None)
 
 
 # ── drawing ───────────────────────────────────────────────────────────────────
@@ -364,6 +494,11 @@ def draw_faces(frame: np.ndarray, overlay: Overlay, calibrating: bool) -> None:
         state = face["state"]
         colour = COLOURS[state]
 
+        # Body skeleton first, so the face box and its label sit on top.
+        body = face.get("body")
+        if body is not None:
+            draw_skeleton(frame, body, colour, emphasis=face["body_source"])
+
         cv2.rectangle(frame, (x, y), (x + w, y + h), colour, 2, cv2.LINE_AA)
 
         # Gaze direction: the student's deviation from their own reference, so a
@@ -380,11 +515,13 @@ def draw_faces(frame: np.ndarray, overlay: Overlay, calibrating: bool) -> None:
         ratio = face["ratio"]
         if ratio is not None and not calibrating:
             label += f"  {ratio * 100:.0f}%"
+        if face["body_source"] and not calibrating:
+            label += "  body"
         (tw, th), _ = cv2.getTextSize(label, FONT, 0.5, 1)
         _panel(frame, x - 1, y - th - 11, x + tw + 11, y - 1, alpha=0.82)
         _text(frame, label, (x + 4, y - 6), 0.5, colour, 1)
 
-        if not face["has_gaze"] and not calibrating:
+        if not face["body_source"] and not face["has_gaze"] and not calibrating:
             _text(frame, "pose only", (x + 2, y + h + 15), 0.4, INK_DIM, 1)
 
 
@@ -419,7 +556,7 @@ def draw_hud(frame: np.ndarray, overlay: Overlay, segment: Segment,
         cv2.rectangle(frame, (w - 330, 92), (w - 330 + fill, 98), colour, -1)
 
     # ── footer: the state breakdown and coverage ──────────────────────────
-    fy = h - 92
+    fy = h - 110
     _panel(frame, 0, fy, w, h, alpha=0.78)
 
     # Counted from the faces actually drawn this frame, not from
@@ -449,6 +586,17 @@ def draw_hud(frame: np.ndarray, overlay: Overlay, segment: Segment,
     note = "frames held in RAM only, never written to disk - metrics leaving this process are class-level aggregates"
     (tw3, _), _ = cv2.getTextSize(note, FONT, 0.4, 1)
     _text(frame, note, (w - 40 - tw3, fy + 66), 0.4, INK_DIM, 1)
+
+    # ── body-pose provenance ──────────────────────────────────────────────
+    # Descriptive, not a score: how many students the face model could not see
+    # this pass, and how many of those the body kept measurable. The cumulative
+    # count is student-passes, not unique students.
+    lost = sum(1 for f in overlay.faces if not f["face_pose"])
+    recovered = sum(1 for f in overlay.faces if f["body_source"])
+    recovery = (f"face landmarks lost: {lost}   body pose recovered: {recovered} this pass"
+                f"   {overlay.recovered_total} this reel")
+    _text(frame, recovery, (28, fy + 88), 0.44,
+          INK if recovered else INK_DIM, 1)
 
     # ── reel progress ─────────────────────────────────────────────────────
     cv2.rectangle(frame, (0, h - 5), (int(w * elapsed / total), h), (105, 190, 80), -1)
@@ -492,17 +640,54 @@ def timeline_entry(overlay: Overlay, segment: Segment, t: float,
                 "on_task_ratio": (None if f["ratio"] is None else round(f["ratio"], 3)),
                 "measured": f["state"] is not AttentionState.UNKNOWN,
                 "has_gaze": bool(f["has_gaze"]),
+                "body_source": bool(f["body_source"]),
+                "face_pose": bool(f["face_pose"]),
+                "hand_raised": bool(f["hand_raised"]),
             }
             for f in overlay.faces
         ],
+        "body_recoveries": overlay.recovered_total,
     }
+
+
+def _ffmpeg_exe() -> str:
+    """
+    Resolve an ffmpeg binary.
+
+    `imageio-ffmpeg` ships one inside the wheel, so the renderer works on a
+    fresh clone without a system install and without admin rights. Falling back
+    to PATH keeps a normal ffmpeg install working too.
+    """
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return "ffmpeg"
+
+
+def end_card_frame(w: int, h: int) -> np.ndarray:
+    """A static closing frame, so the reel can be shown without a voice-over."""
+    card = np.full((h, w, 3), PANEL, np.uint8)
+    lines = [
+        ("PROTOTYPE", 1.3, (215, 165, 60), 2, h // 2 - 130),
+        ("BODY-POSE FALLBACK", 1.8, INK, 3, h // 2 - 60),
+        ("When a student turns fully away, facial landmarks are lost.", 0.78, INK_DIM, 1, h // 2 + 40),
+        ("Body pose still finds the head and shoulders, so the student", 0.78, INK_DIM, 1, h // 2 + 82),
+        ("stays measured instead of disappearing from the class figure.", 0.78, INK_DIM, 1, h // 2 + 124),
+    ]
+    for text, scale, colour, weight, y in lines:
+        (tw, _), _ = cv2.getTextSize(text, FONT, scale, weight)
+        _text(card, text, ((w - tw) // 2, y), scale, colour, weight)
+    return card
 
 
 def build(segments: list[Segment], out_path: str, config: AttentionConfig,
           scale: float, crf: int, draw_overlay: bool = True,
-          timeline_path: Optional[str] = None) -> None:
-    pipeline = DemoPipeline(config)
-    total = sum(s.duration_s for s in segments)
+          timeline_path: Optional[str] = None, body_pose: bool = True,
+          end_card_seconds: float = 3.0) -> None:
+    pipeline = DemoPipeline(config, body_pose=body_pose)
+    segment_total = sum(s.duration_s for s in segments)
+    total = segment_total + max(0.0, end_card_seconds)
     timeline: list[dict] = []
 
     probe = cv2.VideoCapture(os.path.join(CLIPS_DIR, segments[0].filename))
@@ -513,7 +698,7 @@ def build(segments: list[Segment], out_path: str, config: AttentionConfig,
 
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     encoder = subprocess.Popen(
-        ["ffmpeg", "-y", "-loglevel", "error",
+        [_ffmpeg_exe(), "-y", "-loglevel", "error",
          "-f", "rawvideo", "-pix_fmt", "bgr24",
          "-s", f"{out_w}x{out_h}", "-r", f"{src_fps:.4f}",
          "-i", "-",
@@ -585,19 +770,31 @@ def build(segments: list[Segment], out_path: str, config: AttentionConfig,
             )
             print(f"[demo] {segment.title:<14} {segment.filename:<26} "
                   f"engagement {overlay.metrics['class_engagement']:>5.1f}%   {share}")
+
+        if end_card_seconds > 0:
+            card = end_card_frame(out_w, out_h)
+            for _ in range(int(round(end_card_seconds * src_fps))):
+                frame = card.copy()
+                fill = int(out_w * min(1.0, elapsed / total))
+                cv2.rectangle(frame, (0, out_h - 5), (fill, out_h), (105, 190, 80), -1)
+                encoder.stdin.write(frame.tobytes())
+                elapsed += 1.0 / src_fps
+                del frame
     finally:
         encoder.stdin.close()
         encoder.wait()
 
     size_mb = os.path.getsize(out_path) / 1e6
+    recovered = (f"   body-pose recoveries {pipeline.recovered_total}"
+                 if body_pose else "")
     print(f"[demo] {total:.0f}s at {out_w}x{out_h} -> {out_path} ({size_mb:.1f} MB)"
-          f"{'' if draw_overlay else '  (clean, no burned-in overlay)'}")
+          f"{'' if draw_overlay else '  (clean, no burned-in overlay)'}{recovered}")
 
     if timeline_path:
         os.makedirs(os.path.dirname(timeline_path) or ".", exist_ok=True)
         with open(timeline_path, "w", encoding="utf-8") as fh:
             json.dump({
-                "duration": round(total, 3),
+                "duration": round(segment_total, 3),
                 "process_fps": PROCESS_FPS,
                 "calibration_seconds": config.calibration_seconds,
                 "segments": [
@@ -615,11 +812,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", default="eval/out/reli-demo.mp4")
-    parser.add_argument("--seconds", type=float, default=30.0,
-                        help="length of each segment (default 30)")
+    parser.add_argument("--preset", choices=("annotated", "testing"), default="annotated",
+                        help="annotated: the three consented classroom clips; "
+                             "testing: the single-condition clips (default annotated)")
+    parser.add_argument("--seconds", type=float, default=None,
+                        help="override each testing-preset segment length (default 30)")
     parser.add_argument("--scale", type=float, default=1.0, help="output scale (1.0 = 1080p)")
     parser.add_argument("--crf", type=int, default=20, help="x264 quality, lower is better")
     parser.add_argument("--clips-dir", default=None)
+    parser.add_argument("--body-pose", action=argparse.BooleanOptionalAction, default=True,
+                        help="draw body skeletons and keep turned-away students "
+                             "measurable (default on)")
+    parser.add_argument("--end-card", type=float, default=3.0,
+                        help="seconds of closing card (0 to omit)")
     parser.add_argument("--clean", action="store_true",
                         help="skip the burned-in overlay — for the reel the "
                              "dashboard draws over itself")
@@ -627,24 +832,41 @@ def main() -> int:
                         help="also write the per-tick pipeline output here as JSON")
     args = parser.parse_args()
 
+    global CLIPS_DIR
     if args.clips_dir:
-        global CLIPS_DIR
         CLIPS_DIR = os.path.abspath(args.clips_dir)
 
-    # Start points picked by scanning every 10s window of each clip for head-pose
-    # success rate and mean deviation, rather than guessed:
-    #   calibration  0-30s   100% pose success, and calibration must run at t=0
-    #   on-task      0-30s   98/99/89% pose, median pitch deviation ~+21 deg
-    #   after-class  50-80s  88/91/90% pose, the widest sustained yaw deviation
-    #                        in the clip (median |yaw| 22-26 deg)
-    segments = [
-        Segment("calibration-onboard.mov", "CALIBRATION", "then looking at the board",
-                start_s=0.0, duration_s=args.seconds, calibrate=True),
-        Segment("on-task.mov", "DESK WORK", "writing at their notebooks",
-                start_s=0.0, duration_s=args.seconds),
-        Segment("after-class.mov", "OFF TASK", "turned away, talking",
-                start_s=50.0, duration_s=args.seconds),
-    ]
+    if args.preset == "annotated":
+        if not args.clips_dir:
+            CLIPS_DIR = ANNOTATED_DIR
+        # Start points chosen from the annotation timeline, not guessed. 6587
+        # 265-280s is the densest window of off_board rows where the face
+        # landmarker loses the student (7 of 13 student-frames, s2/s3/s4), so
+        # the body fallback has something real to show.
+        segments = [
+            Segment("IMG_6585.MOV", "CALIBRATION", "everyone looking at the board",
+                    start_s=0.0, duration_s=10.0, calibrate=True),
+            Segment("IMG_6586.MOV", "DESK WORK", "writing at their notebooks",
+                    start_s=120.0, duration_s=15.0),
+            Segment("IMG_6587.MOV", "OFF TASK", "turned away - body pose takes over",
+                    start_s=265.0, duration_s=20.0),
+        ]
+    else:
+        # Start points picked by scanning every 10s window of each clip for head-pose
+        # success rate and mean deviation, rather than guessed:
+        #   calibration  0-30s   100% pose success, and calibration must run at t=0
+        #   on-task      0-30s   98/99/89% pose, median pitch deviation ~+21 deg
+        #   after-class  50-80s  88/91/90% pose, the widest sustained yaw deviation
+        #                        in the clip (median |yaw| 22-26 deg)
+        seconds = args.seconds if args.seconds is not None else 30.0
+        segments = [
+            Segment("calibration-onboard.mov", "CALIBRATION", "then looking at the board",
+                    start_s=0.0, duration_s=seconds, calibrate=True),
+            Segment("on-task.mov", "DESK WORK", "writing at their notebooks",
+                    start_s=0.0, duration_s=seconds),
+            Segment("after-class.mov", "OFF TASK", "turned away, talking",
+                    start_s=50.0, duration_s=seconds),
+        ]
 
     missing = [s.filename for s in segments
                if not os.path.exists(os.path.join(CLIPS_DIR, s.filename))]
@@ -653,7 +875,8 @@ def main() -> int:
 
     build(segments, args.out, AttentionConfig.from_settings(settings),
           args.scale, args.crf, draw_overlay=not args.clean,
-          timeline_path=args.timeline)
+          timeline_path=args.timeline, body_pose=args.body_pose,
+          end_card_seconds=args.end_card)
     return 0
 
 

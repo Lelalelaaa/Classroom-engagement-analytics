@@ -1,0 +1,7 @@
+# Demo reel rendering (eval/render_demo.py) — offline only, NOT for the server
+# image. Install on top of requirements.txt:
+#     uv pip install -r eval/requirements-render.txt
+#
+# Bundles a static ffmpeg binary, so render_demo.py does not depend on a system
+# install or admin rights. A PATH ffmpeg still works as a fallback.
+imageio-ffmpeg>=0.5
