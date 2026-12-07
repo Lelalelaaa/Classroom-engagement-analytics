@@ -55,6 +55,20 @@ def desk_crop_from_face(
     return crop if crop.size else None
 
 
+def desk_crop_visibility(
+    frame_shape: tuple[int, ...], face_box: tuple[int, int, int, int]
+) -> float:
+    """Fraction of the vertical desk crop (fy .. fy + 4.5*fh) inside the frame."""
+    h = int(frame_shape[0])
+    if h <= 0:
+        return 0.0
+    _, fy, _, fh = face_box
+    fh = max(2, int(fh))
+    ideal_span = 4.5 * fh
+    vis_span = max(0.0, float(min(h, int(fy + ideal_span)) - max(0, int(fy))))
+    return float(min(1.0, vis_span / ideal_span))
+
+
 def preprocess_clip_bgr(
     crop_bgr: np.ndarray,
     input_size: int = 224,

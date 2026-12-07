@@ -201,8 +201,9 @@ def test_default_settings_load_tier2_compact8_gaze_clip_classifier():
     assert engine.classifier.temporal_filter == "hmm"
     assert engine.classifier.hmm_stay_1s == pytest.approx(0.86)
     assert engine.classifier.hmm_gamma == pytest.approx(0.40)
-    assert engine.classifier.cascade_tau == pytest.approx(3.5)
-    assert engine.classifier.cascade_max_yaw == pytest.approx(24.0)
+    assert engine.classifier.cascade_tau == pytest.approx(5.0)
+    assert engine.classifier.cascade_max_yaw == pytest.approx(35.0)
+    assert "pose_only" in engine.classifier.submodels
 
 
 def test_attention_engine_desk_context_separates_looking_down_desk_vs_off_task(tmp_path):
@@ -578,3 +579,103 @@ def test_gaze_pitch_mean_3s_and_desk_context_axes_ttl_and_carbon_gate(tmp_path):
     assert f_stale["vlm_desk_minus_phone"] == 0.0
     assert f_stale["vlm_desk_minus_other"] == 0.0
     assert f_stale["gaze_pitch_mean_3s"] == pytest.approx(10.0)  # older 3s samples evicted!
+
+
+def test_sub_gaze_face_px_assumes_neutral_eye_in_head(tmp_path):
+    X = np.zeros((20, len(TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES)), dtype=np.float64)
+    y = ["on_task"] * 10 + ["desk_work"] * 10
+    X[10:, TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES.index("dev_pitch")] = 20.0
+    model_path = tmp_path / "axes_v2.json"
+    fit_logreg(X, y, feature_names=TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES, l2=0.5).save(model_path)
+
+    cfg = AttentionConfig(
+        ema_alpha=1.0,
+        calibration_seconds=2.0,
+        min_face_px=24,
+        min_face_px_for_gaze=40,
+        classifier_path=str(model_path),
+    )
+    eng = AttentionEngine(cfg)
+    eng.start_calibration(0.0)
+    for t in (0.0, 0.5, 1.0):
+        eng.observe(0, t, HeadPose(0.0, 0.0, 0.0), gaze=None, face_px=32)
+    eng.finish_calibration()
+
+    # Back-row 32px face pitches head down +20 deg without measured gaze -> gaze_dev_pitch follows dev_pitch
+    _, f = eng.extract_features(0, 2.5, HeadPose(0.0, 20.0, 0.0), gaze=None, face_px=32)
+    assert f["gaze_dev_pitch"] == pytest.approx(20.0)
+    assert f["gaze_minus_head_pitch"] == pytest.approx(0.0)
+    assert f["gaze_pitch_mean_3s"] == pytest.approx(20.0)
+
+
+def test_cascade_pose_only_head_and_benchmax_v3_checkpoint(tmp_path):
+    from pathlib import Path
+
+    from app.pipeline.attention_classifier import (
+        TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
+        TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES,
+        TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
+        fit_cascade_logreg,
+    )
+
+    union = list(dict.fromkeys([
+        *TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES,
+        *TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
+        *TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
+    ]))
+    rows, y = [], []
+    for i in range(60):
+        d = {k: 0.0 for k in union}
+        if i < 20:
+            y.append("on_task")
+        elif i < 40:
+            d["dev_pitch"] = 22.0
+            d["pitch_mean_3s"] = 22.0
+            d["vlm_desk_minus_phone"] = 3.0
+            d["siglip_desk_minus_off"] = 3.0
+            y.append("desk_work")
+        else:
+            d["dev_pitch"] = 22.0
+            d["pitch_mean_3s"] = 22.0
+            d["vlm_desk_minus_phone"] = -3.0
+            d["siglip_desk_minus_off"] = -3.0
+            y.append("off_task")
+        rows.append(d)
+
+    clf = fit_cascade_logreg(
+        rows, y,
+        heavy_features=TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES,
+        fast_features=TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
+        pose_only_features=TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
+        l2=1.0,
+        cascade_tau=5.0,
+        cascade_max_yaw=35.0,
+    )
+    out_p = tmp_path / "v3_cascade.json"
+    clf.save(out_p)
+    reloaded = TabularAttentionClassifier.load(out_p)
+    assert "pose_only" in reloaded.submodels
+
+    clipped = {
+        k: 0.0 for k in union
+    }
+    clipped.update({
+        "dev_pitch": 22.0, "pitch_mean_3s": 22.0,
+        "vlm_desk_minus_phone": -8.0, "siglip_desk_minus_off": -8.0,
+        "_desk_clipped": 1.0,
+    })
+    p1 = reloaded.predict_proba(clipped)
+    clipped["vlm_desk_minus_phone"] = 8.0
+    clipped["siglip_desk_minus_off"] = 8.0
+    p2 = reloaded.predict_proba(clipped)
+    assert p1 == pytest.approx(p2, abs=1e-9)
+
+    # Also verify shipped Benchmax v3 checkpoint loads and scores all 3 heads cleanly
+    v3_path = Path(__file__).resolve().parents[1] / "eval" / "configs" / "tier2_benchmax_v3_2room_cascade_hmm.json"
+    v3 = TabularAttentionClassifier.load(v3_path)
+    assert set(v3.submodels) == {"heavy", "fast", "pose_only"}
+    assert sum(v3.predict_proba({"dev_pitch": 20.0, "pitch_mean_3s": 20.0, "_desk_clipped": 1.0}).values()) == pytest.approx(1.0)
+    assert sum(v3.predict_proba({"dev_pitch": 20.0, "siglip_desk_minus_off": -1.0, "vlm_desk_minus_phone": -3.0}).values()) == pytest.approx(1.0)
+    assert sum(v3.predict_proba({"dev_pitch": 20.0, "siglip_desk_minus_off": 1.5, "_force_fast": 1.0}).values()) == pytest.approx(1.0)
+
+

@@ -70,6 +70,7 @@ class FaceTracker:
             ti = assigned_dets.get(di)
             if ti is None:
                 ti = self._spawn(det)
+                assigned_tracks.add(ti)
             else:
                 track = self._tracks[ti]
                 track.detection = det
@@ -104,7 +105,7 @@ class FaceTracker:
         # Scored below any real IoU match so overlaps always win.
         tx, ty = track.centroid
         dx, dy = det.x + det.w / 2.0, det.y + det.h / 2.0
-        reach = max(track.detection.w, det.w) * 0.6
+        reach = max(track.detection.w, det.w) * (1.1 if track.lost_frames > 0 else 0.6)
         if reach <= 0:
             return 0.0
         dist = ((tx - dx) ** 2 + (ty - dy) ** 2) ** 0.5

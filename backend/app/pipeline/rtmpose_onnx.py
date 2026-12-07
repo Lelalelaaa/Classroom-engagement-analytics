@@ -243,12 +243,13 @@ def detect_body_events(
     pose: UpperBodyPose,
     min_kp_score: float = 0.35,
     hand_raise_ratio: float = 0.25,
-    head_drop_ratio: float = 0.05,
+    head_drop_ratio: float = 0.20,
+    eye_drop_ratio: float = 0.08,
 ) -> BodyEvents:
     """
     Detect explicit body events that 3D head pose alone cannot distinguish:
       - hand_raising: either wrist lifted clearly above the shoulder midpoint
-      - head_on_desk: nose collapsed down to or below the shoulder midpoint line
+      - head_on_desk: nose and eyes collapsed clearly below the shoulder line
     """
     xy, sc = pose.xy, pose.scores
     if float(sc[KP_LEFT_SHOULDER]) < min_kp_score or float(sc[KP_RIGHT_SHOULDER]) < min_kp_score:
@@ -267,7 +268,17 @@ def detect_body_events(
 
     nose_ok = float(sc[KP_NOSE]) >= min_kp_score
     head_drop = float((xy[KP_NOSE, 1] - sh_mid[1]) / sh_w) if nose_ok else 0.0
-    head_on_desk = bool(nose_ok and head_drop >= head_drop_ratio)
+    eyes_ok = (
+        float(sc[KP_LEFT_EYE]) >= min_kp_score
+        and float(sc[KP_RIGHT_EYE]) >= min_kp_score
+    )
+    eye_mid_y = 0.5 * float(xy[KP_LEFT_EYE, 1] + xy[KP_RIGHT_EYE, 1])
+    eye_drop = float((eye_mid_y - sh_mid[1]) / sh_w) if eyes_ok else head_drop
+    head_on_desk = bool(
+        nose_ok
+        and head_drop >= head_drop_ratio
+        and (not eyes_ok or eye_drop >= eye_drop_ratio)
+    )
 
     return BodyEvents(
         hand_raising=hand_raising,

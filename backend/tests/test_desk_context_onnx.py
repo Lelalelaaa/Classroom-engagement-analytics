@@ -11,6 +11,7 @@ from app.config import settings
 from app.pipeline.desk_context_onnx import (
     DeskContextONNX,
     desk_crop_from_face,
+    desk_crop_visibility,
     preprocess_clip_bgr,
 )
 
@@ -284,3 +285,12 @@ def test_desk_context_multi_axis_phone_other_batch(tmp_path, monkeypatch):
     assert res[0]["desk_minus_off"] == pytest.approx(48.0 - 64.0, abs=1e-3)
     assert res[0]["desk_minus_phone"] == pytest.approx(48.0 - 64.0, abs=1e-3)
     assert res[0]["desk_minus_other"] == pytest.approx(48.0 - 8.0, abs=1e-3)
+
+
+def test_desk_crop_visibility_detects_bottom_clipped_front_row():
+    # Mid/back row face inside 1080p frame -> full desk visible (1.0)
+    assert desk_crop_visibility((1080, 1920), (800, 480, 40, 50)) == pytest.approx(1.0)
+    # Front-row bottom-edge face: fy=740, fh=155 -> 4.5*155=697.5, only 340px visible (~0.487 < 0.70)
+    vis = desk_crop_visibility((1080, 1920), (240, 740, 125, 155))
+    assert vis < 0.70
+    assert vis == pytest.approx(340.0 / (4.5 * 155.0), abs=1e-4)

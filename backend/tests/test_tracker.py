@@ -40,3 +40,14 @@ def test_active_ids_exclude_lost_tracks():
     tracker.update([_det(100, 100), _det(400, 100)])
     tracker.update([_det(100, 100)])
     assert tracker.active_track_ids == [0]
+
+
+def test_lost_track_reacquires_shifted_redetection():
+    tracker = FaceTracker(max_lost_frames=5)
+    tracker.update([_det(100, 100, size=100)])
+    tracker.update([])  # lost_frames == 1
+    # Student turned sharply and re-appeared shifted by 0.9 * face_w (zero IoU)
+    reacquired = tracker.update([_det(190, 100, size=100)])
+    assert len(reacquired) == 1
+    assert reacquired[0][0] == 0
+    assert len(tracker._tracks) == 1

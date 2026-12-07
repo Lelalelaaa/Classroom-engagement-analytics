@@ -173,9 +173,21 @@ def test_detect_body_events_hand_raise_and_head_on_desk():
     assert raised.hand_raising
     assert not raised.head_on_desk
 
-    sleeping = detect_body_events(_make_pose(nose=(200.0, 212.0)))
+    sleeping = detect_body_events(
+        _make_pose(nose=(200.0, 224.0), l_eye=(188.0, 212.0), r_eye=(212.0, 212.0))
+    )
     assert not sleeping.hand_raising
     assert sleeping.head_on_desk
+
+    reading_notebook = detect_body_events(
+        _make_pose(nose=(200.0, 209.0), l_eye=(188.0, 198.0), r_eye=(212.0, 198.0))
+    )
+    assert not reading_notebook.head_on_desk
+
+    eyes_buried = _make_pose(nose=(200.0, 222.0))
+    eyes_buried.scores[KP_LEFT_EYE] = 0.1
+    eyes_buried.scores[KP_RIGHT_EYE] = 0.1
+    assert detect_body_events(eyes_buried).head_on_desk
 
     low_conf = detect_body_events(_make_pose(l_wr=(170.0, 150.0), wrist_scores=(0.1, 0.1)))
     assert not low_conf.hand_raising

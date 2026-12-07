@@ -397,7 +397,7 @@ class AttentionEngine:
             student.ema_gaze_pitch = _ema(student.ema_gaze_pitch, signed_gp, self.config.ema_alpha)
             student.last_gaze_t = now
         elif (
-            gaze is None
+            (gaze is None or face_px < self.config.min_face_px_for_gaze)
             and not self.is_calibrating
             and student.last_gaze_t is not None
             and (now - student.last_gaze_t) > 8.0
@@ -610,7 +610,10 @@ class AttentionEngine:
             gaze_dev_pitch = float(student.ema_gaze_pitch - gaze_pitch_ref)
             gaze_minus_head_pitch = float(gaze_dev_pitch - dev_pitch)
         else:
-            gaze_dev_pitch = 0.0
+            # Without measured eye-in-head pitch (e.g. back-row face_px < 40),
+            # assume neutral eye-in-head (gaze follows head pitch) rather than
+            # 0.0 deg, which otherwise injects a strong artificial ON_TASK bias.
+            gaze_dev_pitch = float(dev_pitch)
             gaze_minus_head_pitch = 0.0
 
         while student._gaze_window and student._gaze_window[0][0] < cutoff:
@@ -712,7 +715,12 @@ class AttentionEngine:
 
     # ── Class-level aggregation ──────────────────────────────────────────────
 
-    def class_metrics(self, now: float, expected_count: Optional[int] = None) -> dict:
+    def class_metrics(
+        self,
+        now: float,
+        expected_count: Optional[int] = None,
+        active_track_ids: Optional[set[int]] = None,
+    ) -> dict:
         """
         Aggregate to the class level.
 
@@ -726,7 +734,12 @@ class AttentionEngine:
         ratios: list[float] = []
         state_counts = {s.value: 0 for s in AttentionState}
 
-        for student in self.students.values():
+        students = [
+            st
+            for tid, st in self.students.items()
+            if active_track_ids is None or tid in active_track_ids
+        ]
+        for student in students:
             state_counts[student.state.value] += 1
             ratio = student.on_task_ratio(now, cfg.window_seconds, cfg.desk_work_weight)
             if ratio is not None:
@@ -739,7 +752,7 @@ class AttentionEngine:
             "on_task_ratio":     round(mean_ratio, 4),
             "class_engagement":  round(mean_ratio * 100, 1),
             "tracked_count":     tracked,
-            "student_count":     len(self.students),
+            "student_count":     len(students),
             "expected_count":    expected_count,
             "below_floor_count": sum(1 for r in ratios if r < cfg.on_task_floor),
             "engaged_count":     sum(1 for r in ratios if r >= cfg.on_task_floor),

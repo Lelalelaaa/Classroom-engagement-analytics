@@ -648,3 +648,206 @@ def test_frame_distributor_forwards_multi_axis_vlm_scores_for_axes_classifier(mo
     assert distributor.engine.students[tid].ema_desk_context_axes["desk_minus_phone"] == pytest.approx(-4.0)
     assert obs[0].state is AttentionState.OFF_TASK
 
+
+def test_ghost_lost_tracks_excluded_from_class_metrics(monkeypatch):
+    det_a = FaceDetection(x=100, y=400, w=80, h=100, score=0.95)
+    det_b = FaceDetection(x=900, y=400, w=80, h=100, score=0.95)
+    det_b_far = FaceDetection(x=1250, y=400, w=80, h=100, score=0.95)  # spawns new track while det_b is lost
+
+    monkeypatch.setattr(fd, "_detector", _FakeDetector([det_a, det_b]))
+    monkeypatch.setattr(fd, "_get_detector", lambda: fd._detector)
+    monkeypatch.setattr(fd, "_get_mp_pipeline", lambda: None)
+
+    cfg = AttentionConfig(ema_alpha=1.0, calibration_seconds=2.0)
+    distributor = fd.FrameDistributor(max_faces=10, config=cfg)
+    distributor.tracker.max_lost_frames = 5
+    monkeypatch.setattr(
+        distributor, "_analyse_face",
+        lambda frame, d, want: (HeadPose(0.0, 0.0, 0.0), None),
+    )
+    distributor.start_calibration(0.0)
+    for t in (0.0, 0.5, 1.0, 1.5):
+        asyncio.run(distributor.process_frame(_frame(), now=t))
+    assert distributor.finish_calibration() == 2
+
+    # Frame with shifted detection spawns track 2 while track 1 still coasts in tracker._tracks
+    monkeypatch.setattr(fd, "_detector", _FakeDetector([det_a, det_b_far]))
+    obs = asyncio.run(distributor.process_frame(_frame(), now=3.0))
+    metrics = distributor.aggregate_class_metrics(obs, now=3.0)
+    assert len(distributor.tracker._tracks) == 3  # ghost track kept for brief recovery
+    assert metrics["student_count"] == 2
+    assert metrics["tracked_count"] == 2
+    assert sum(metrics["state_counts"].values()) == 2
+
+    # Track 1 can still re-attach cleanly within max_lost_frames
+    monkeypatch.setattr(fd, "_detector", _FakeDetector([det_a, det_b]))
+    obs2 = asyncio.run(distributor.process_frame(_frame(), now=3.5))
+    metrics2 = distributor.aggregate_class_metrics(obs2, now=3.5)
+    assert metrics2["student_count"] == 2
+
+
+def test_2d_seat_reattachment_separates_front_and_back_rows(monkeypatch):
+    # Two students sharing nearly identical x, separated vertically in front vs back rows
+    front = FaceDetection(x=860, y=760, w=120, h=140, score=0.95)
+    back = FaceDetection(x=880, y=380, w=34, h=42, score=0.90)
+
+    monkeypatch.setattr(fd, "_detector", _FakeDetector([front, back]))
+    monkeypatch.setattr(fd, "_get_detector", lambda: fd._detector)
+    monkeypatch.setattr(fd, "_get_mp_pipeline", lambda: None)
+
+    cfg = AttentionConfig(ema_alpha=1.0, calibration_seconds=2.0)
+    distributor = fd.FrameDistributor(max_faces=10, config=cfg)
+    distributor.tracker.max_lost_frames = 1
+    monkeypatch.setattr(
+        distributor, "_analyse_face",
+        lambda frame, d, want: (HeadPose(-18.0 if d.y > 500 else 18.0, 0.0, 0.0), None),
+    )
+    distributor.start_calibration(0.0)
+    for t in (0.0, 0.5, 1.0, 1.5):
+        asyncio.run(distributor.process_frame(_frame(), now=t))
+    assert distributor.finish_calibration() == 2
+
+    # Drop both past max_lost_frames so track IDs expire
+    monkeypatch.setattr(fd, "_detector", _FakeDetector([]))
+    asyncio.run(distributor.process_frame(_frame(), now=2.5))
+    asyncio.run(distributor.process_frame(_frame(), now=3.0))
+    assert len(distributor.tracker._tracks) == 0
+
+    # Both return -> each inherits their own row's +/-18 deg yaw reference instead of 1D x-collision
+    monkeypatch.setattr(fd, "_detector", _FakeDetector([front, back]))
+    obs = asyncio.run(distributor.process_frame(_frame(), now=3.5))
+    assert all(o.state is AttentionState.ON_TASK for o in obs)
+
+
+def test_bottom_clipped_front_row_skips_vlm_and_routes_to_pose_only(monkeypatch):
+    from app.pipeline.attention_classifier import (
+        TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
+        TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES,
+        TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
+        fit_cascade_logreg,
+    )
+
+    # Bottom-clipped front-row student (y=760, h=155 -> vis ~0.46 < 0.70) + normal mid-row student (y=400, h=80 -> vis=1.0)
+    dets = [
+        FaceDetection(x=240, y=760, w=125, h=155, score=0.95),
+        FaceDetection(x=900, y=400, w=70, h=80, score=0.95),
+    ]
+    monkeypatch.setattr(fd, "_detector", _FakeDetector(dets))
+    monkeypatch.setattr(fd, "_get_detector", lambda: fd._detector)
+    monkeypatch.setattr(fd, "_get_mp_pipeline", lambda: None)
+
+    union = list(dict.fromkeys([
+        *TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES,
+        *TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
+        *TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
+    ]))
+    rows, y = [], []
+    for i in range(60):
+        d = {k: 0.0 for k in union}
+        if i < 20:
+            y.append("on_task")
+        elif i < 40:
+            d["dev_pitch"] = 20.0
+            d["vlm_desk_minus_phone"] = 3.0
+            d["siglip_desk_minus_off"] = 3.0
+            y.append("desk_work")
+        else:
+            d["abs_dev_yaw"] = 30.0
+            d["dev_pitch"] = 20.0
+            d["vlm_desk_minus_phone"] = -3.0
+            d["siglip_desk_minus_off"] = -3.0
+            y.append("off_task")
+        rows.append(d)
+
+    clf = fit_cascade_logreg(
+        rows, y,
+        heavy_features=TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES,
+        fast_features=TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
+        pose_only_features=TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
+        l2=1.0,
+        cascade_tau=5.0,
+        cascade_max_yaw=35.0,
+    )
+    cfg = AttentionConfig(ema_alpha=1.0, min_face_px_for_gaze=40, calibration_seconds=2.0)
+    distributor = fd.FrameDistributor(max_faces=10, config=cfg)
+    distributor.engine.classifier = clf
+
+    sig_calls, heavy_calls = [], []
+
+    class _StubSig:
+        is_gpu = True
+        model_size_mb = 355.0
+
+        def score_face_desks_batch(self, frame, boxes):
+            sig_calls.append(list(boxes))
+            return [0.5 for _ in boxes]
+
+    class _StubHeavy:
+        is_gpu = True
+        model_size_mb = 817.4
+
+        def score_face_desks_axes_batch(self, frame, boxes):
+            heavy_calls.append(list(boxes))
+            return [{"desk_minus_off": -3.0, "desk_minus_phone": -4.0, "desk_minus_other": -2.0} for _ in boxes]
+
+    monkeypatch.setattr(fd.settings, "ENABLE_DESK_CONTEXT", True)
+    monkeypatch.setattr(fd.settings, "DESK_CONTEXT_REFRESH_BUDGET", 4)
+    monkeypatch.setattr(fd.settings, "MIN_DESK_CROP_VISIBILITY", 0.70)
+    monkeypatch.setattr(fd, "_get_secondary_desk_context_model", lambda: _StubSig())
+    monkeypatch.setattr(fd, "_get_desk_context_model", lambda: _StubHeavy())
+    monkeypatch.setattr(
+        distributor, "_analyse_face",
+        lambda frame, d, want: (HeadPose(0.0, 0.0, 0.0), (0.0, 0.0)),
+    )
+    distributor.start_calibration(0.0)
+    for t in (0.0, 0.5, 1.0, 1.5):
+        asyncio.run(distributor.process_frame(_frame(), now=t))
+    distributor.finish_calibration()
+
+    # Both students pitch down +20 deg: front clipped student skips BOTH VLMs and routes to pose_only (-> DESK_WORK),
+    # while unclipped mid-row student runs VLM (receives -4.0 phone -> OFF_TASK)
+    monkeypatch.setattr(
+        distributor, "_analyse_face",
+        lambda frame, d, want: (HeadPose(2.0, 20.0, 0.0), (0.0, -20.0)),
+    )
+    obs = asyncio.run(distributor.process_frame(_frame(), now=3.0))
+    assert len(sig_calls) == 1 and len(sig_calls[0]) == 1
+    assert sig_calls[0][0][0] == 900  # only unclipped mid-row student!
+    assert len(heavy_calls) == 1 and heavy_calls[0][0][0] == 900
+    assert obs[0].state is AttentionState.DESK_WORK
+    assert obs[1].state is AttentionState.OFF_TASK
+
+
+def test_rtmpose_cascade_prefers_rtmpose_for_small_back_row_faces(monkeypatch, pipeline):
+    distributor, detections = pipeline
+    back_det = FaceDetection(x=860, y=470, w=32, h=40, score=0.45)  # size_px=32 (<40px)
+    front_det = detections[0]  # size_px=120 (>=40px)
+    calls = {"mp": 0, "rtm": 0}
+
+    def fake_mp(frame, det):
+        calls["mp"] += 1
+        return HeadPose(1.0, 2.0, 0.0)
+
+    def fake_rtm(frame, det):
+        calls["rtm"] += 1
+        return HeadPose(2.0, 19.0, 0.0)
+
+    monkeypatch.setattr(fd.settings, "HEAD_POSE_BACKEND", "rtmpose_cascade")
+    monkeypatch.setattr(fd.settings, "MIN_FACE_PX_FOR_MEDIAPIPE", 40)
+    monkeypatch.setattr(fd.settings, "ENABLE_BODY_EVENTS", False)
+    monkeypatch.setattr(fd, "_gaze_model", None)
+    monkeypatch.setattr(fd, "_gaze_load_failed", True)
+    monkeypatch.setattr(distributor, "_pose_mediapipe", fake_mp)
+    monkeypatch.setattr(distributor, "_pose_rtmpose", fake_rtm)
+
+    res_back = distributor._analyse_face(_frame(), back_det, want_gaze=False)
+    assert res_back == (HeadPose(2.0, 19.0, 0.0), None)
+    assert calls == {"mp": 0, "rtm": 1}
+
+    res_front = distributor._analyse_face(_frame(), front_det, want_gaze=False)
+    assert res_front == (HeadPose(1.0, 2.0, 0.0), None)
+    assert calls == {"mp": 1, "rtm": 1}
+
+
+
+

@@ -81,6 +81,12 @@ TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES: tuple[str, ...] = (
     "gaze_pitch_mean_3s",
 )
 
+TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES: tuple[str, ...] = (
+    *TIER2_COMPACT7_GAZE_FEATURE_NAMES,
+    "gaze_dev_pitch",
+    "gaze_pitch_mean_3s",
+)
+
 TIER2_BENCHMAX_V2_UNION_FEATURE_NAMES: tuple[str, ...] = tuple(
     dict.fromkeys([*TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES, *TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES])
 )
@@ -243,6 +249,8 @@ class TabularAttentionClassifier:
             }
             out = {c: float(out[c]) for c in self.classes}
         elif self.model_type == "blend":
+            if "pose_only" in self.submodels and float(features.get("_desk_clipped", 0.0)) > 0.5:
+                return self.submodels["pose_only"].predict_proba(features)
             if self._should_use_fast(features):
                 return self.submodels["fast"].predict_proba(features)
             p_flat = self.submodels["flat"].predict_proba(features)
@@ -250,6 +258,8 @@ class TabularAttentionClassifier:
             w = float(self.blend_weight)
             out = {c: (1.0 - w) * p_flat[c] + w * p_hier[c] for c in self.classes}
         elif self.model_type == "cascade_logreg":
+            if "pose_only" in self.submodels and float(features.get("_desk_clipped", 0.0)) > 0.5:
+                return self.submodels["pose_only"].predict_proba(features)
             if self._should_use_fast(features):
                 return self.submodels["fast"].predict_proba(features)
             out = self.submodels["heavy"].predict_proba(features)
@@ -687,10 +697,11 @@ def fit_cascade_logreg(
     cascade_feature: str = "siglip_desk_minus_off",
     cascade_tau: float = 3.0,
     cascade_max_yaw: Optional[float] = 24.0,
+    pose_only_features: Optional[list[str] | tuple[str, ...]] = None,
     min_confidence: float = 0.0,
     metadata: Optional[dict] = None,
 ) -> TabularAttentionClassifier:
-    """Fit a 2-tier cascaded LogReg pairing heavy VLM + fast secondary VLM fallback."""
+    """Fit a 2-tier cascaded LogReg pairing heavy VLM + fast secondary VLM fallback (+ optional pose_only head)."""
     heavy = fit_logreg(
         _matrix_for_subset(feature_dicts, heavy_features),
         y,
@@ -707,7 +718,19 @@ def fit_cascade_logreg(
         l2=l2,
         class_weight="balanced",
     )
+    submodels: dict[str, TabularAttentionClassifier] = {"heavy": heavy, "fast": fast}
     union_feats = list(dict.fromkeys([*heavy_features, *fast_features]))
+    if pose_only_features:
+        pose_only = fit_logreg(
+            _matrix_for_subset(feature_dicts, pose_only_features),
+            y,
+            feature_names=pose_only_features,
+            classes=classes,
+            l2=l2,
+            class_weight="balanced",
+        )
+        submodels["pose_only"] = pose_only
+        union_feats = list(dict.fromkeys([*union_feats, *pose_only_features]))
     return TabularAttentionClassifier(
         model_type="cascade_logreg",
         classes=list(classes),
@@ -722,6 +745,6 @@ def fit_cascade_logreg(
         cascade_feature=cascade_feature,
         cascade_tau=cascade_tau,
         cascade_max_yaw=cascade_max_yaw,
-        submodels={"heavy": heavy, "fast": fast},
+        submodels=submodels,
         metadata=dict(metadata or {}),
     )

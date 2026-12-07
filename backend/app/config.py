@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     FACE_DETECTOR_BACKEND: str   = "scrfd"  # "scrfd" | "yunet"
     SCRFD_MODEL_PATH:      str   = "models/face-detection/scrfd_10g.onnx"
     SCRFD_INPUT_SIZE:      int   = 640
-    SCRFD_SCORE_THRESHOLD: float = 0.5
+    SCRFD_SCORE_THRESHOLD: float = 0.40     # verified back-row 31px recall 94.2% -> 98.8% at 0 extra false positives
     SCRFD_NMS_THRESHOLD:   float = 0.4
     YUNET_MODEL_PATH:      str   = "models/face-detection/face_detection_yunet_2023mar.onnx"
     YUNET_SCORE_THRESHOLD: float = 0.6      # TODO: assumed — sweep on the annotated set
@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     # eval/run_eval.py before trusting it over the default; see
     # ENGAGEMENT-MODEL-DECISIONS.md §4.
     HEAD_POSE_BACKEND:      str   = "rtmpose_cascade"  # "mediapipe" | "sixdrepnet" | "cascade" | "rtmpose_cascade"
+    MIN_FACE_PX_FOR_MEDIAPIPE: int = 40       # <40px back-row faces route directly to RTMPose-M head pose
     RTMPOSE_MODEL_PATH:     str   = "models/rtmpose/rtmpose_m_body7_256x192.onnx"
     ENABLE_BODY_EVENTS:     bool  = False        # opt-in RTMPose hand_raising & head_on_desk event flags
     SIXDREPNET_CROP_MARGIN: float = 0.1          # matches the reference ONNX demo's crop convention
@@ -64,6 +65,7 @@ class Settings(BaseSettings):
     SECONDARY_DESK_CONTEXT_MODEL_PATH:     str   = "models/desk-context/siglip_b16_visual.onnx"
     SECONDARY_DESK_CONTEXT_PROMPTS_PATH:   str   = "eval/configs/siglip_b16_desk_prompts.json"
     DESK_CONTEXT_REFRESH_BUDGET:           int   = 4
+    MIN_DESK_CROP_VISIBILITY:              float = 0.70     # skip VLM & route to pose_only when front-row desk extends off-frame
     GAZE_CROP_MARGIN:      float = 0.28     # TODO: assumed — model trained on margined crops
     GAZE_BLEND_WEIGHT:     float = 0.3      # TODO: assumed — fit blend on the annotated set
     GAZE_YAW_SIGN:         float = -1.0     # verified on reel.mp4: raw yaw correlated r=-0.74 with MediaPipe
@@ -103,7 +105,7 @@ class Settings(BaseSettings):
     ONTASK_FLOOR:            float = 0.5    # TODO: assumed — "below floor" = struggling
     CALIBRATION_SECONDS:     float = 5.0    # TODO: assumed — 5s of "look at the board"
     ATTENTION_CONFIG_PATH:   str   = ""     # YAML from eval/sweep.py or tune_from_feedback.py; empty = defaults above
-    ATTENTION_CLASSIFIER_PATH: str = "eval/configs/tier2_benchmax_v2_axes_cascade_hmm.json"  # JSON from eval; empty = rule-based Tier 1
+    ATTENTION_CLASSIFIER_PATH: str = "eval/configs/tier2_benchmax_v3_2room_cascade_hmm.json"  # JSON from eval; empty = rule-based Tier 1
 
     # ── Tracking ─────────────────────────────────────────────────────────────
     TRACK_IOU_THRESHOLD:     float = 0.3    # TODO: assumed — seated students move little

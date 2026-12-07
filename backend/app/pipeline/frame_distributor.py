@@ -22,6 +22,7 @@ geometry and nothing else.
 """
 import asyncio
 import logging
+import math
 import statistics
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +33,7 @@ import numpy as np
 
 from ..config import settings
 from .attention_classifier import compute_yunet_geometry
+from .desk_context_onnx import desk_crop_visibility
 from .engagement_engine import AttentionConfig, AttentionEngine, AttentionState, StudentAttention
 from .head_pose import HeadPose, angular_deviation, pose_from_matrix
 from .mediapipe_init import FacePipelineConfig
@@ -244,8 +246,8 @@ class FrameDistributor:
         self._gaze_seen_at: dict[int, int] = {}
         self._desk_context_seen_at: dict[int, int] = {}
         self._ema_boxes: dict[int, tuple[float, float, float, float]] = {}
-        self._cal_track_xs: dict[int, list[float]] = {}
-        self._seat_refs: list[tuple[float, HeadPose, Optional[float], Optional[float], Optional[float]]] = []
+        self._cal_track_xy: dict[int, list[tuple[float, float]]] = {}
+        self._seat_refs: list[tuple[float, float, HeadPose, Optional[float], Optional[float], Optional[float]]] = []
         self._cpu_guard_logged = False
         self._frame_index = 0
 
@@ -265,7 +267,7 @@ class FrameDistributor:
         return int(round(sb[0])), int(round(sb[1])), int(round(sb[2])), int(round(sb[3]))
 
     def start_calibration(self, now: float) -> None:
-        self._cal_track_xs.clear()
+        self._cal_track_xy.clear()
         self._seat_refs.clear()
         self.engine.start_calibration(now)
 
@@ -273,16 +275,17 @@ class FrameDistributor:
         count = self.engine.finish_calibration()
         self._seat_refs.clear()
         for tid, st in self.engine.students.items():
-            xs = self._cal_track_xs.get(tid)
-            if st.is_calibrated and st.reference is not None and xs:
+            pts = self._cal_track_xy.get(tid)
+            if st.is_calibrated and st.reference is not None and pts:
                 self._seat_refs.append((
-                    statistics.median(xs),
+                    statistics.median(p[0] for p in pts),
+                    statistics.median(p[1] for p in pts),
                     st.reference,
                     st.ref_nose_x,
                     st.ref_nose_y,
                     st.ref_gaze_pitch,
                 ))
-        self._cal_track_xs.clear()
+        self._cal_track_xy.clear()
         return count
 
     async def process_frame(self, frame_bgr: np.ndarray, now: float) -> list[FaceObservation]:
@@ -315,15 +318,16 @@ class FrameDistributor:
         for (track_id, det), res in zip(tracked, results):
             stab_boxes.append(self._stabilize_box(track_id, det))
             x_norm = (det.x + det.w / 2.0) / max(1, w)
+            y_norm = (det.y + det.h / 2.0) / max(1, h)
             if self.engine.is_calibrating:
-                self._cal_track_xs.setdefault(track_id, []).append(x_norm)
+                self._cal_track_xy.setdefault(track_id, []).append((x_norm, y_norm))
             elif self._seat_refs:
                 existing = self.engine.students.get(track_id)
                 if existing is None or not existing.is_calibrated:
-                    sx, rp, rnx, rny, rgp = min(
-                        self._seat_refs, key=lambda sr: abs(x_norm - sr[0])
+                    sx, sy, rp, rnx, rny, rgp = min(
+                        self._seat_refs, key=lambda sr: math.hypot(x_norm - sr[0], y_norm - sr[1])
                     )
-                    if abs(x_norm - sx) <= 0.10:
+                    if math.hypot(x_norm - sx, y_norm - sy) <= 0.12:
                         st = self.engine.students.setdefault(
                             track_id, StudentAttention(track_id=track_id)
                         )
@@ -332,7 +336,16 @@ class FrameDistributor:
                         st.ref_nose_y = rny
                         st.ref_gaze_pitch = rgp
 
-        desk_targets = self._select_desk_context_targets(tracked, results)
+        min_vis = float(getattr(settings, "MIN_DESK_CROP_VISIBILITY", 0.70))
+        desk_clipped_flags = [
+            desk_crop_visibility((h, w), sbox) < min_vis for sbox in stab_boxes
+        ]
+        skip_vlm_tids = {
+            tid for (tid, _), clip in zip(tracked, desk_clipped_flags) if clip
+        }
+        desk_targets = self._select_desk_context_targets(
+            tracked, results, skip_track_ids=skip_vlm_tids
+        )
         desk_scores: list[Optional[float]] = [None] * len(tracked)
         desk_axes: list[Optional[dict[str, float]]] = [None] * len(tracked)
         sec_desk_scores: list[Optional[float]] = [None] * len(tracked)
@@ -413,8 +426,8 @@ class FrameDistributor:
                     )
 
         observations: list[FaceObservation] = []
-        for (track_id, det), res, desk_logit, d_axes, sec_desk_logit, f_fast in zip(
-            tracked, results, desk_scores, desk_axes, sec_desk_scores, force_fast_flags
+        for (track_id, det), res, desk_logit, d_axes, sec_desk_logit, f_fast, d_clipped in zip(
+            tracked, results, desk_scores, desk_axes, sec_desk_scores, force_fast_flags, desk_clipped_flags
         ):
             pose, gaze = res[0], res[1]
             events = res[2] if len(res) > 2 else None
@@ -426,6 +439,11 @@ class FrameDistributor:
                 self._desk_context_seen_at[track_id] = self._frame_index
 
             gaze_input = gaze if self.engine._uses_separate_gaze_feature() else self._gaze_cache.get(track_id)
+            extra: dict[str, float] = {}
+            if f_fast:
+                extra["_force_fast"] = 1.0
+            if d_clipped:
+                extra["_desk_clipped"] = 1.0
             student = self.engine.observe(
                 track_id=track_id,
                 now=now,
@@ -433,7 +451,7 @@ class FrameDistributor:
                 gaze=gaze_input,
                 face_px=det.size_px,
                 yunet_geom=compute_yunet_geometry(det.landmarks),
-                extra_features={"_force_fast": 1.0} if f_fast else None,
+                extra_features=extra or None,
                 desk_context_logit=desk_logit,
                 secondary_desk_context_logit=sec_desk_logit,
                 desk_context_axes=d_axes,
@@ -519,6 +537,7 @@ class FrameDistributor:
         self,
         tracked: list[tuple[int, FaceDetection]],
         results: Optional[list] = None,
+        skip_track_ids: Optional[set[int]] = None,
     ) -> set[int]:
         """Carbon-gated round-robin budget for batched visual desk-context scoring."""
         if self.engine.is_calibrating:
@@ -554,6 +573,8 @@ class FrameDistributor:
             return set()
         candidates: list[int] = []
         for idx, (track_id, det) in enumerate(tracked):
+            if skip_track_ids and track_id in skip_track_ids:
+                continue
             if results is not None and idx < len(results):
                 pose, gaze = results[idx][0], results[idx][1]
                 if self.engine.would_be_clear_on_task(track_id, pose, gaze, det.size_px):
@@ -574,13 +595,17 @@ class FrameDistributor:
         elif settings.HEAD_POSE_BACKEND == "cascade":
             pose = self._pose_mediapipe(frame_bgr, det) or self._pose_sixdrepnet(frame_bgr, det)
         elif settings.HEAD_POSE_BACKEND == "rtmpose_cascade":
-            pose = self._pose_mediapipe(frame_bgr, det)
+            prefer_rtm = det.size_px < int(getattr(settings, "MIN_FACE_PX_FOR_MEDIAPIPE", 40))
             if settings.ENABLE_BODY_EVENTS:
                 rtm_pose, events = self._pose_and_events_rtmpose(frame_bgr, det)
-                if pose is None:
+                if prefer_rtm and rtm_pose is not None:
                     pose = rtm_pose
-            elif pose is None:
-                pose = self._pose_rtmpose(frame_bgr, det)
+                else:
+                    pose = self._pose_mediapipe(frame_bgr, det) or rtm_pose
+            elif prefer_rtm:
+                pose = self._pose_rtmpose(frame_bgr, det) or self._pose_mediapipe(frame_bgr, det)
+            else:
+                pose = self._pose_mediapipe(frame_bgr, det) or self._pose_rtmpose(frame_bgr, det)
         else:
             pose = self._pose_mediapipe(frame_bgr, det)
 
@@ -679,7 +704,11 @@ class FrameDistributor:
         geometry. No identifier, and nothing that links a box in one frame to a
         box in the next.
         """
-        metrics = self.engine.class_metrics(now, expected_count=expected_count)
+        metrics = self.engine.class_metrics(
+            now,
+            expected_count=expected_count,
+            active_track_ids=set(self.tracker.active_track_ids),
+        )
         metrics["faces"] = [
             {
                 "bbox":          o.bbox_norm,
