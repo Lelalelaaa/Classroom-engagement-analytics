@@ -39,8 +39,8 @@ from app.pipeline.engagement_engine import (                       # noqa: E402
 )
 from app.pipeline.head_pose import HeadPose, pose_from_matrix      # noqa: E402
 from app.pipeline.mediapipe_init import FacePipelineConfig         # noqa: E402
+from app.pipeline.scrfd_detector import create_face_detector       # noqa: E402
 from app.pipeline.tracker import FaceTracker                       # noqa: E402
-from app.pipeline.yunet_detector import YuNetDetector              # noqa: E402
 from eval.annotations import LABEL_TO_STATE, load_annotations      # noqa: E402
 from eval.metrics import Scorer, iou                               # noqa: E402
 
@@ -71,7 +71,15 @@ class Record:
 
 # ── Stage 1: extraction ───────────────────────────────────────────────────────
 
-def extract(video_path: str, annotations_path: str, cache_path: str, target_fps: float) -> None:
+def extract(
+    video_path: str,
+    annotations_path: str,
+    cache_path: str,
+    target_fps: float,
+    head_pose_backend: str = "mediapipe",
+    use_gaze: bool = True,
+    face_detector: Optional[str] = None,
+) -> None:
     by_frame = load_annotations(annotations_path)
     annotated = set(by_frame)
 
@@ -81,18 +89,28 @@ def extract(video_path: str, annotations_path: str, cache_path: str, target_fps:
     video_fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
     step = max(1, int(round(video_fps / target_fps)))
 
-    detector = YuNetDetector(
-        settings.YUNET_MODEL_PATH,
-        score_threshold=settings.YUNET_SCORE_THRESHOLD,
-        nms_threshold=settings.YUNET_NMS_THRESHOLD,
-        tiling=settings.DETECT_TILING,
-        tile_overlap=settings.DETECT_TILE_OVERLAP,
-    )
-    mp_pipeline = FacePipelineConfig(max_faces=settings.MAX_FACES_PER_CAMERA, crop_pool_size=1)
-    gaze_model = _load_gaze_model()
+    detector = create_face_detector(settings, backend_override=face_detector)
+    mp_pipeline = None
+    sixd_model = None
+    rtmpose_model = None
+    if head_pose_backend in ("mediapipe", "cascade", "rtmpose_cascade"):
+        mp_pipeline = FacePipelineConfig(max_faces=settings.MAX_FACES_PER_CAMERA, crop_pool_size=1)
+    if head_pose_backend in ("sixdrepnet", "cascade"):
+        from app.pipeline.head_pose_sixdrepnet import SixDRepNetONNX
+        sixd_model = SixDRepNetONNX(
+            margin=settings.SIXDREPNET_CROP_MARGIN,
+            intra_op_threads=settings.ONNX_INTRA_OP_THREADS,
+        )
+    if head_pose_backend == "rtmpose_cascade":
+        from app.pipeline.rtmpose_onnx import RTMPoseONNX
+        rtmpose_model = RTMPoseONNX(
+            settings.RTMPOSE_MODEL_PATH,
+            intra_op_threads=settings.ONNX_INTRA_OP_THREADS,
+        )
+    gaze_model = _load_gaze_model() if use_gaze else None
     tracker = FaceTracker(
         iou_threshold=settings.TRACK_IOU_THRESHOLD,
-        max_lost_frames=settings.TRACK_MAX_LOST_FRAMES,
+        max_lost_frames=max(1, round(settings.TRACK_LOST_SECONDS * target_fps)),
     )
 
     os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
@@ -124,7 +142,18 @@ def extract(video_path: str, annotations_path: str, cache_path: str, target_fps:
                     if result is not None:
                         gaze = [result.yaw, result.pitch]
 
-                pose = _head_pose(mp_pipeline, frame, det)
+                if head_pose_backend == "sixdrepnet":
+                    pose = _head_pose_sixdrepnet(sixd_model, frame, det)
+                elif head_pose_backend == "cascade":
+                    pose = _head_pose(mp_pipeline, frame, det) or _head_pose_sixdrepnet(sixd_model, frame, det)
+                elif head_pose_backend == "rtmpose_cascade":
+                    pose = _head_pose(mp_pipeline, frame, det) or (
+                        None
+                        if rtmpose_model is None
+                        else rtmpose_model.estimate_head_pose(frame, (det.x, det.y, det.w, det.h))
+                    )
+                else:
+                    pose = _head_pose(mp_pipeline, frame, det)
                 match_i, match = _best_match(det, truths, claimed)
                 if match_i is not None:
                     claimed.add(match_i)
@@ -170,6 +199,17 @@ def _load_gaze_model():
     except Exception as exc:
         print(f"[extract] eye gaze unavailable ({exc}) — head pose only")
         return None
+
+
+def _head_pose_sixdrepnet(sixd_model, frame: np.ndarray, det) -> Optional[HeadPose]:
+    result = sixd_model.estimate(frame, det)
+    if result is None:
+        return None
+    return HeadPose(
+        yaw=result.yaw * settings.SIXDREPNET_YAW_SIGN,
+        pitch=result.pitch * settings.SIXDREPNET_PITCH_SIGN,
+        roll=result.roll,
+    )
 
 
 def _head_pose(mp_pipeline, frame: np.ndarray, det) -> Optional[HeadPose]:
@@ -299,6 +339,13 @@ def main() -> int:
                         help="skip extraction if the cache already exists")
     parser.add_argument("--fps", type=float, default=settings.ANALYSIS_FPS,
                         help="frames per second to process (default: the live pipeline's ANALYSIS_FPS)")
+    parser.add_argument("--head-pose", choices=("mediapipe", "sixdrepnet", "cascade", "rtmpose_cascade"),
+                        default=settings.HEAD_POSE_BACKEND,
+                        help="head pose backend for extraction")
+    parser.add_argument("--no-gaze", action="store_true",
+                        help="skip eye-gaze inference during extraction")
+    parser.add_argument("--face-detector", choices=("scrfd", "yunet"), default=None,
+                        help="override FACE_DETECTOR_BACKEND")
     parser.add_argument("--calibrate", choices=("video-start", "oracle"), default="video-start")
     parser.add_argument("--out", help="write the JSON report here")
     args = parser.parse_args()
@@ -307,7 +354,15 @@ def main() -> int:
     cache = args.cache or os.path.join(os.path.dirname(__file__), "out", f"{stem}.jsonl")
 
     if not (args.reuse_cache and os.path.exists(cache)):
-        extract(args.video, args.annotations, cache, args.fps)
+        extract(
+            args.video,
+            args.annotations,
+            cache,
+            args.fps,
+            head_pose_backend=args.head_pose,
+            use_gaze=not args.no_gaze,
+            face_detector=args.face_detector,
+        )
 
     config = load_config(args.config)
     report = score(cache, config, args.calibrate, config.calibration_seconds)

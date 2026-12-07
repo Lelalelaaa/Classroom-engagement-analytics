@@ -34,7 +34,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Optional
 
-from .head_pose import HeadPose, angular_deviation
+from .head_pose import HeadPose, _wrap180, angular_deviation
 
 
 class AttentionState(str, Enum):
@@ -54,6 +54,8 @@ class AttentionConfig:
     yaw_enter_deg: float = 25.0
     yaw_exit_deg: float = 32.0
     desk_work_pitch_deg: float = 18.0
+    desk_work_max_yaw_deg: Optional[float] = None
+    up_pitch_off_task_deg: Optional[float] = None
     desk_work_weight: float = 1.0
     ema_alpha: float = 0.4
     window_seconds: float = 20.0
@@ -69,6 +71,7 @@ class AttentionConfig:
     min_face_px: int = 24
     min_face_px_for_gaze: int = 80
     calibration_seconds: float = 5.0
+    classifier_path: str = ""
 
     @classmethod
     def from_settings(cls, settings) -> "AttentionConfig":
@@ -76,6 +79,8 @@ class AttentionConfig:
             yaw_enter_deg=settings.ATTENTION_YAW_ENTER_DEG,
             yaw_exit_deg=settings.ATTENTION_YAW_EXIT_DEG,
             desk_work_pitch_deg=settings.DESK_WORK_PITCH_DEG,
+            desk_work_max_yaw_deg=getattr(settings, "DESK_WORK_MAX_YAW_DEG", None),
+            up_pitch_off_task_deg=getattr(settings, "UP_PITCH_OFF_TASK_DEG", None),
             desk_work_weight=settings.DESK_WORK_WEIGHT,
             ema_alpha=settings.EMA_ALPHA,
             window_seconds=settings.ONTASK_WINDOW_SECONDS,
@@ -86,6 +91,7 @@ class AttentionConfig:
             min_face_px=settings.MIN_FACE_PX,
             min_face_px_for_gaze=settings.MIN_FACE_PX_FOR_GAZE,
             calibration_seconds=settings.CALIBRATION_SECONDS,
+            classifier_path=getattr(settings, "ATTENTION_CLASSIFIER_PATH", "") or "",
         )
         path = getattr(settings, "ATTENTION_CONFIG_PATH", "") or ""
         if path and os.path.exists(path):
@@ -110,11 +116,27 @@ class StudentAttention:
     """Per-track attention state. One instance per tracked student per session."""
     track_id: int
     reference: Optional[HeadPose] = None
+    ref_nose_x: Optional[float] = None
+    ref_nose_y: Optional[float] = None
     ema_yaw: Optional[float] = None
     ema_pitch: Optional[float] = None
+    ref_gaze_pitch: Optional[float] = None
+    ema_gaze_pitch: Optional[float] = None
+    last_gaze_t: Optional[float] = None
+    ema_desk_context: Optional[float] = None
+    ema_desk_context_axes: Optional[dict[str, float]] = None
+    last_desk_context_t: Optional[float] = None
+    ema_secondary_desk_context: Optional[float] = None
+    last_secondary_desk_context_t: Optional[float] = None
+    last_obs_t: Optional[float] = None
+    ema_probs: Optional[dict[str, float]] = None
     state: AttentionState = AttentionState.UNKNOWN
     _calibration: list[tuple[float, float]] = field(default_factory=list)
-    _history: deque = field(default_factory=deque)   # (timestamp, AttentionState)
+    _geom_calibration: list[tuple[float, float]] = field(default_factory=list)
+    _gaze_pitch_calibration: list[float] = field(default_factory=list)
+    _pose_window: deque = field(default_factory=deque)  # (t, dev_yaw, dev_pitch, dev_roll)
+    _gaze_window: deque = field(default_factory=deque)  # (t, gaze_dev_pitch)
+    _history: deque = field(default_factory=deque)      # (timestamp, AttentionState)
 
     @property
     def is_calibrated(self) -> bool:
@@ -152,10 +174,23 @@ class AttentionEngine:
     eval harness can replay a recording at any speed and get identical results.
     """
 
-    def __init__(self, config: AttentionConfig):
+    def __init__(self, config: AttentionConfig, classifier=None):
         self.config = config
         self.students: dict[int, StudentAttention] = {}
         self._calibrating_until: Optional[float] = None
+        if classifier is None and config.classifier_path:
+            from .attention_classifier import TabularAttentionClassifier
+
+            resolved_path = config.classifier_path
+            if not os.path.exists(resolved_path):
+                candidate = os.path.abspath(
+                    os.path.join(os.path.dirname(__file__), "..", "..", resolved_path)
+                )
+                if os.path.exists(candidate):
+                    resolved_path = candidate
+            if os.path.exists(resolved_path):
+                classifier = TabularAttentionClassifier.load(resolved_path)
+        self.classifier = classifier
 
     # ── Calibration ──────────────────────────────────────────────────────────
 
@@ -164,6 +199,8 @@ class AttentionEngine:
         self._calibrating_until = now + self.config.calibration_seconds
         for student in self.students.values():
             student._calibration.clear()
+            student._geom_calibration.clear()
+            student._gaze_pitch_calibration.clear()
 
     @property
     def is_calibrating(self) -> bool:
@@ -179,6 +216,13 @@ class AttentionEngine:
         self._calibrating_until = None
         calibrated = 0
         for student in self.students.values():
+            if len(student._geom_calibration) >= 3:
+                student.ref_nose_x = statistics.median([g[0] for g in student._geom_calibration])
+                student.ref_nose_y = statistics.median([g[1] for g in student._geom_calibration])
+                student._geom_calibration.clear()
+            if len(student._gaze_pitch_calibration) >= 3:
+                student.ref_gaze_pitch = statistics.median(student._gaze_pitch_calibration)
+            student._gaze_pitch_calibration.clear()
             if len(student._calibration) < 3:
                 continue
             yaws = [y for y, _ in student._calibration]
@@ -206,7 +250,179 @@ class AttentionEngine:
             roll=0.0,
         )
 
+    def _fallback_geom_reference(self) -> Optional[tuple[float, float]]:
+        refs = [
+            (s.ref_nose_x, s.ref_nose_y)
+            for s in self.students.values()
+            if s.ref_nose_x is not None and s.ref_nose_y is not None
+        ]
+        if not refs:
+            return None
+        return (
+            statistics.median([r[0] for r in refs]),
+            statistics.median([r[1] for r in refs]),
+        )
+
+    def _fallback_gaze_pitch_reference(self) -> Optional[float]:
+        refs = [s.ref_gaze_pitch for s in self.students.values() if s.ref_gaze_pitch is not None]
+        if not refs:
+            return None
+        return statistics.median(refs)
+
+    def _uses_separate_gaze_feature(self) -> bool:
+        return bool(
+            self.classifier is not None and "gaze_minus_head_pitch" in self.classifier.feature_names
+        )
+
+    def is_clear_on_task_for_carbon_gate(self, track_id: int) -> bool:
+        """
+        Return True when smoothed head pose + calibrated eye gaze already place
+        the student clearly on_task (|yaw|<=10, pitch<=2, gaze_pitch<=10), so
+        heavy desk-context VLM inference can be skipped safely without losing
+        shallow desk_work (e.g. far-side laptops).
+        """
+        if self.is_calibrating:
+            return False
+        student = self.students.get(track_id)
+        if student is None or student.ema_yaw is None or student.ema_pitch is None:
+            return False
+        reference = student.reference or self._fallback_reference()
+        if reference is None:
+            return False
+        dev_yaw, dev_pitch = angular_deviation(
+            HeadPose(yaw=student.ema_yaw, pitch=student.ema_pitch, roll=0.0), reference
+        )
+        if abs(dev_yaw) > 10.0 or dev_pitch > 2.0:
+            return False
+        gaze_ref = (
+            student.ref_gaze_pitch
+            if student.ref_gaze_pitch is not None
+            else self._fallback_gaze_pitch_reference()
+        )
+        if student.ema_gaze_pitch is None or gaze_ref is None:
+            return False
+        return (student.ema_gaze_pitch - gaze_ref) <= 10.0
+
+    def _preview_deviation(
+        self,
+        track_id: int,
+        head_pose: Optional[HeadPose],
+        gaze: Optional[tuple[float, float]],
+        face_px: int,
+    ) -> Optional[tuple[float, float]]:
+        """Side-effect-free preview of smoothed (dev_yaw, dev_pitch) for current frame."""
+        if self.is_calibrating or face_px < self.config.min_face_px:
+            return None
+        student = self.students.get(track_id)
+        if student is None:
+            return None
+        reference = student.reference or self._fallback_reference()
+        if reference is None:
+            return None
+
+        ema_yaw = student.ema_yaw
+        ema_pitch = student.ema_pitch
+        if head_pose is not None:
+            if self._uses_separate_gaze_feature():
+                yaw, pitch = head_pose.yaw, head_pose.pitch
+            else:
+                yaw, pitch = self._blend(head_pose, gaze, face_px)
+            ema_yaw = _ema(ema_yaw, yaw, self.config.ema_alpha)
+            ema_pitch = _ema(ema_pitch, pitch, self.config.ema_alpha)
+        if ema_yaw is None or ema_pitch is None:
+            return None
+        return angular_deviation(HeadPose(yaw=ema_yaw, pitch=ema_pitch, roll=0.0), reference)
+
+    def preview_abs_dev_yaw(
+        self,
+        track_id: int,
+        head_pose: Optional[HeadPose],
+        gaze: Optional[tuple[float, float]],
+        face_px: int,
+    ) -> Optional[float]:
+        """Return side-effect-free |dev_yaw| for cascade gating, or None if unavailable."""
+        dev = self._preview_deviation(track_id, head_pose, gaze, face_px)
+        return None if dev is None else abs(float(dev[0]))
+
+    def would_be_clear_on_task(
+        self,
+        track_id: int,
+        head_pose: Optional[HeadPose],
+        gaze: Optional[tuple[float, float]],
+        face_px: int,
+    ) -> bool:
+        """Pure side-effect-free Carbon Gate preview using current frame's (pose, gaze)."""
+        dev = self._preview_deviation(track_id, head_pose, gaze, face_px)
+        if dev is None:
+            return False
+        dev_yaw, dev_pitch = dev
+        if abs(dev_yaw) > 10.0 or dev_pitch > 2.0:
+            return False
+
+        student = self.students.get(track_id)
+        if student is None:
+            return False
+        ema_gp = student.ema_gaze_pitch
+        if gaze is not None and face_px >= self.config.min_face_px_for_gaze:
+            signed_gp = float(gaze[1] * self.config.gaze_pitch_sign)
+            ema_gp = _ema(ema_gp, signed_gp, self.config.ema_alpha)
+        gaze_ref = (
+            student.ref_gaze_pitch
+            if student.ref_gaze_pitch is not None
+            else self._fallback_gaze_pitch_reference()
+        )
+        if ema_gp is None or gaze_ref is None:
+            return False
+        return (ema_gp - gaze_ref) <= 10.0
+
     # ── Per-frame observation ────────────────────────────────────────────────
+
+    def _update_pose_and_calibration(
+        self,
+        track_id: int,
+        head_pose: Optional[HeadPose],
+        gaze: Optional[tuple[float, float]],
+        face_px: int,
+        yunet_geom: Optional[tuple[float, float]],
+        now: float = 0.0,
+    ) -> tuple[StudentAttention, bool]:
+        """Update EMA pose and calibration buffers; return (student, ready_to_score)."""
+        student = self.students.setdefault(track_id, StudentAttention(track_id=track_id))
+
+        if face_px < self.config.min_face_px:
+            return student, False
+
+        if gaze is not None and face_px >= self.config.min_face_px_for_gaze:
+            signed_gp = float(gaze[1] * self.config.gaze_pitch_sign)
+            student.ema_gaze_pitch = _ema(student.ema_gaze_pitch, signed_gp, self.config.ema_alpha)
+            student.last_gaze_t = now
+        elif (
+            gaze is None
+            and not self.is_calibrating
+            and student.last_gaze_t is not None
+            and (now - student.last_gaze_t) > 8.0
+        ):
+            student.ema_gaze_pitch = None
+            student.last_gaze_t = None
+
+        if head_pose is not None:
+            if self._uses_separate_gaze_feature():
+                yaw, pitch = head_pose.yaw, head_pose.pitch
+            else:
+                yaw, pitch = self._blend(head_pose, gaze, face_px)
+            student.ema_yaw = _ema(student.ema_yaw, yaw, self.config.ema_alpha)
+            student.ema_pitch = _ema(student.ema_pitch, pitch, self.config.ema_alpha)
+
+        if self.is_calibrating:
+            if head_pose is not None:
+                student._calibration.append((student.ema_yaw, student.ema_pitch))
+            if yunet_geom is not None:
+                student._geom_calibration.append(yunet_geom)
+            if student.ema_gaze_pitch is not None:
+                student._gaze_pitch_calibration.append(student.ema_gaze_pitch)
+            return student, False
+
+        return student, True
 
     def observe(
         self,
@@ -215,21 +431,60 @@ class AttentionEngine:
         head_pose: Optional[HeadPose],
         gaze: Optional[tuple[float, float]] = None,
         face_px: int = 0,
+        yunet_geom: Optional[tuple[float, float]] = None,
+        extra_features: Optional[dict[str, float]] = None,
+        desk_context_logit: Optional[float] = None,
+        secondary_desk_context_logit: Optional[float] = None,
+        desk_context_axes: Optional[dict[str, float]] = None,
     ) -> StudentAttention:
         """Fold one frame's measurement for one student into their state."""
-        student = self.students.setdefault(track_id, StudentAttention(track_id=track_id))
+        if self.classifier is not None:
+            from .attention_classifier import hmm_filter_probs, smooth_class_probs
 
-        if head_pose is None or face_px < self.config.min_face_px:
-            student.state = AttentionState.UNKNOWN
-            student._history.append((now, AttentionState.UNKNOWN))
+            student, features = self.extract_features(
+                track_id=track_id,
+                now=now,
+                head_pose=head_pose,
+                gaze=gaze,
+                face_px=face_px,
+                yunet_geom=yunet_geom,
+                extra_features=extra_features,
+                desk_context_logit=desk_context_logit,
+                secondary_desk_context_logit=secondary_desk_context_logit,
+                desk_context_axes=desk_context_axes,
+            )
+            if features is None:
+                student.state = AttentionState.UNKNOWN
+            else:
+                raw_probs = self.classifier.predict_proba(features)
+                if getattr(self.classifier, "temporal_filter", "ema") == "hmm":
+                    dt = 0.5 if student.last_obs_t is None else max(0.05, min(5.0, float(now - student.last_obs_t)))
+                    student.ema_probs = hmm_filter_probs(
+                        student.ema_probs,
+                        raw_probs,
+                        dt=dt,
+                        stay_1s=getattr(self.classifier, "hmm_stay_1s", 0.88),
+                        gamma=getattr(self.classifier, "hmm_gamma", 0.40),
+                    )
+                else:
+                    student.ema_probs = smooth_class_probs(
+                        student.ema_probs, raw_probs, self.config.ema_alpha
+                    )
+                student.last_obs_t = float(now)
+                best_cls, best_p = max(student.ema_probs.items(), key=lambda kv: kv[1])
+                student.state = (
+                    AttentionState.UNKNOWN
+                    if best_p < self.classifier.min_confidence
+                    else AttentionState(best_cls)
+                )
+            student._history.append((now, student.state))
             return student
 
-        yaw, pitch = self._blend(head_pose, gaze, face_px)
-        student.ema_yaw = _ema(student.ema_yaw, yaw, self.config.ema_alpha)
-        student.ema_pitch = _ema(student.ema_pitch, pitch, self.config.ema_alpha)
-
-        if self.is_calibrating:
-            student._calibration.append((student.ema_yaw, student.ema_pitch))
+        # Tier 1 rule-based path (avoids Tier-2 statistics overhead when unused)
+        student, ready = self._update_pose_and_calibration(
+            track_id, head_pose, gaze, face_px, yunet_geom, now=now
+        )
+        if not ready or head_pose is None:
             student.state = AttentionState.UNKNOWN
             student._history.append((now, AttentionState.UNKNOWN))
             return student
@@ -244,6 +499,171 @@ class AttentionEngine:
         student.state = self._classify(smoothed, reference, student.state)
         student._history.append((now, student.state))
         return student
+
+    def extract_features(
+        self,
+        track_id: int,
+        now: float,
+        head_pose: Optional[HeadPose],
+        gaze: Optional[tuple[float, float]] = None,
+        face_px: int = 0,
+        yunet_geom: Optional[tuple[float, float]] = None,
+        extra_features: Optional[dict[str, float]] = None,
+        desk_context_logit: Optional[float] = None,
+        secondary_desk_context_logit: Optional[float] = None,
+        desk_context_axes: Optional[dict[str, float]] = None,
+    ) -> tuple[StudentAttention, Optional[dict[str, float]]]:
+        """
+        Update per-student EMA/calibration/temporal state and return a relative
+        feature dict (or None during calibration / uncalibrated / sub-floor).
+        Shared by both live Tier-2 inference and offline Tier-2 training so
+        train and serving features match exactly.
+        """
+        student, ready = self._update_pose_and_calibration(
+            track_id, head_pose, gaze, face_px, yunet_geom, now=now
+        )
+        if not self.is_calibrating:
+            if desk_context_axes is not None:
+                # Store latest fresh VLM axes (probabilities are EMA/HMM-smoothed downstream).
+                student.ema_desk_context_axes = {k: float(v) for k, v in desk_context_axes.items()}
+                if desk_context_logit is None and "desk_minus_off" in desk_context_axes:
+                    desk_context_logit = float(desk_context_axes["desk_minus_off"])
+                if desk_context_logit is not None:
+                    student.ema_desk_context = float(desk_context_logit)
+                student.last_desk_context_t = now
+            elif desk_context_logit is not None:
+                student.ema_desk_context = float(desk_context_logit)
+                student.ema_desk_context_axes = None
+                student.last_desk_context_t = now
+            elif student.last_desk_context_t is not None and (now - student.last_desk_context_t) > 8.0:
+                student.ema_desk_context = None
+                student.ema_desk_context_axes = None
+                student.last_desk_context_t = None
+
+            if secondary_desk_context_logit is not None:
+                student.ema_secondary_desk_context = float(secondary_desk_context_logit)
+                student.last_secondary_desk_context_t = now
+            elif (
+                student.last_secondary_desk_context_t is not None
+                and (now - student.last_secondary_desk_context_t) > 8.0
+            ):
+                student.ema_secondary_desk_context = None
+                student.last_secondary_desk_context_t = None
+        if not ready:
+            return student, None
+
+        reference = student.reference or self._fallback_reference()
+        geom_ref = (
+            (student.ref_nose_x, student.ref_nose_y)
+            if student.ref_nose_x is not None and student.ref_nose_y is not None
+            else self._fallback_geom_reference()
+        )
+
+        if head_pose is None and yunet_geom is None:
+            return student, None
+        if reference is None and geom_ref is None:
+            return student, None
+
+        if yunet_geom is not None and geom_ref is not None:
+            dev_nose_x = float(yunet_geom[0] - geom_ref[0])
+            dev_nose_y = float(yunet_geom[1] - geom_ref[1])
+        else:
+            dev_nose_x = 0.0
+            dev_nose_y = 0.0
+
+        cutoff = now - 3.0
+        while student._pose_window and student._pose_window[0][0] < cutoff:
+            student._pose_window.popleft()
+
+        if head_pose is not None and reference is not None:
+            smoothed = HeadPose(yaw=student.ema_yaw, pitch=student.ema_pitch, roll=head_pose.roll)
+            dev_yaw, dev_pitch = angular_deviation(smoothed, reference)
+            dev_roll = _wrap180(head_pose.roll - reference.roll)
+            prev_sample = student._pose_window[-1] if student._pose_window else None
+            delta_yaw = dev_yaw - prev_sample[1] if prev_sample is not None else 0.0
+            delta_pitch = dev_pitch - prev_sample[2] if prev_sample is not None else 0.0
+            student._pose_window.append((now, dev_yaw, dev_pitch, dev_roll))
+            mp_failed = 0.0
+        else:
+            # MediaPipe dropped out: keep last known smoothed/window pose and signal mp_failed=1.0
+            last = student._pose_window[-1] if student._pose_window else None
+            dev_yaw = last[1] if last is not None else 0.0
+            dev_pitch = last[2] if last is not None else 0.0
+            dev_roll = last[3] if last is not None else 0.0
+            delta_yaw = 0.0
+            delta_pitch = 0.0
+            mp_failed = 1.0
+
+        yaws = [p[1] for p in student._pose_window]
+        pitches = [p[2] for p in student._pose_window]
+        yaw_std_3s = statistics.pstdev(yaws) if len(yaws) >= 2 else 0.0
+        pitch_std_3s = statistics.pstdev(pitches) if len(pitches) >= 2 else 0.0
+        abs_yaw_max_3s = max((abs(y) for y in yaws), default=abs(dev_yaw))
+        pitch_mean_3s = statistics.mean(pitches) if pitches else dev_pitch
+
+        gaze_pitch_ref = (
+            student.ref_gaze_pitch
+            if student.ref_gaze_pitch is not None
+            else self._fallback_gaze_pitch_reference()
+        )
+        if student.ema_gaze_pitch is not None and gaze_pitch_ref is not None:
+            gaze_dev_pitch = float(student.ema_gaze_pitch - gaze_pitch_ref)
+            gaze_minus_head_pitch = float(gaze_dev_pitch - dev_pitch)
+        else:
+            gaze_dev_pitch = 0.0
+            gaze_minus_head_pitch = 0.0
+
+        while student._gaze_window and student._gaze_window[0][0] < cutoff:
+            student._gaze_window.popleft()
+        student._gaze_window.append((now, gaze_dev_pitch))
+        gaze_pitch_mean_3s = float(statistics.mean(v for _, v in student._gaze_window))
+
+        cg = self.is_clear_on_task_for_carbon_gate(track_id)
+        vlm_off_val = 0.0 if (cg or student.ema_desk_context is None) else float(student.ema_desk_context)
+        if cg:
+            vlm_phone_val = 0.0
+            vlm_other_val = 0.0
+        else:
+            axes_d = student.ema_desk_context_axes
+            if axes_d and "desk_minus_phone" in axes_d:
+                vlm_phone_val = float(axes_d["desk_minus_phone"])
+            else:
+                vlm_phone_val = vlm_off_val
+            if axes_d and "desk_minus_other" in axes_d:
+                vlm_other_val = float(axes_d["desk_minus_other"])
+            else:
+                vlm_other_val = vlm_off_val
+
+        feats: dict[str, float] = {
+            "abs_dev_yaw":           abs(dev_yaw),
+            "dev_yaw":               dev_yaw,
+            "dev_pitch":             dev_pitch,
+            "abs_dev_roll":          abs(dev_roll),
+            "yaw_std_3s":            yaw_std_3s,
+            "pitch_std_3s":          pitch_std_3s,
+            "abs_yaw_max_3s":        abs_yaw_max_3s,
+            "pitch_mean_3s":         pitch_mean_3s,
+            "delta_yaw":             delta_yaw,
+            "delta_pitch":           delta_pitch,
+            "abs_dev_nose_x":        abs(dev_nose_x),
+            "dev_nose_y":            dev_nose_y,
+            "mp_failed":             mp_failed,
+            "yaw_x_pitch":           abs(dev_yaw) * max(0.0, dev_pitch) / 100.0,
+            "gaze_dev_pitch":        gaze_dev_pitch,
+            "gaze_pitch_mean_3s":    gaze_pitch_mean_3s,
+            "gaze_minus_head_pitch": gaze_minus_head_pitch,
+            "vlm_desk_minus_off":    vlm_off_val,
+            "vlm_desk_minus_phone":  vlm_phone_val,
+            "vlm_desk_minus_other":  vlm_other_val,
+            "siglip_desk_minus_off": (
+                0.0
+                if (student.ema_secondary_desk_context is None or cg)
+                else float(student.ema_secondary_desk_context)
+            ),
+        }
+        if extra_features:
+            feats.update(extra_features)
+        return student, feats
 
     def _blend(
         self, head_pose: HeadPose, gaze: Optional[tuple[float, float]], face_px: int
@@ -279,7 +699,11 @@ class AttentionEngine:
 
         if abs(dev_yaw) > threshold:
             return AttentionState.OFF_TASK
+        if self.config.up_pitch_off_task_deg is not None and dev_pitch < -self.config.up_pitch_off_task_deg:
+            return AttentionState.OFF_TASK
         if dev_pitch > self.config.desk_work_pitch_deg:
+            if self.config.desk_work_max_yaw_deg is not None and abs(dev_yaw) > self.config.desk_work_max_yaw_deg:
+                return AttentionState.OFF_TASK
             return AttentionState.DESK_WORK
         return AttentionState.ON_TASK
 

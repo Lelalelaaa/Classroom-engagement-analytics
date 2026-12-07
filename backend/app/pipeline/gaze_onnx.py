@@ -17,13 +17,14 @@ Reference: https://github.com/yakhyo/gaze-estimation
 import os
 import logging
 import math
+import threading
 from dataclasses import dataclass
 from typing import Optional
 
 import cv2
 import numpy as np
-import onnxruntime as ort
 
+from .ort_utils import create_ort_session
 from .yunet_detector import FaceDetection
 
 logger = logging.getLogger(__name__)
@@ -50,27 +51,54 @@ class GazeEstimatorONNX:
     _IDX       = np.arange(_BINS, dtype=np.float32)
 
     def __init__(self, backbone: str = "resnet34", margin: float = 0.28, intra_op_threads: int = 4):
-        path = os.path.join(_WEIGHTS_DIR, f"{backbone}_gaze.onnx")
-        if not os.path.exists(path):
-            raise FileNotFoundError(
-                f"Gaze ONNX model not found at {path}. Run: python scripts/fetch_models.py"
-            )
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = max(1, intra_op_threads)
-        self._session = ort.InferenceSession(path, opts, providers=["CPUExecutionProvider"])
+        if backbone == "auto":
+            r50_path = os.path.join(_WEIGHTS_DIR, "resnet50_gaze.onnx")
+            m1_path = os.path.join(_WEIGHTS_DIR, "mobileone_s0_gaze.onnx")
+            if os.path.exists(r50_path):
+                session = create_ort_session(r50_path, intra_op_threads=intra_op_threads)
+                resolved_backbone = "resnet50"
+                providers = session.get_providers()
+                if (not providers or providers[0] != "CUDAExecutionProvider") and os.path.exists(m1_path):
+                    session = create_ort_session(m1_path, intra_op_threads=intra_op_threads)
+                    resolved_backbone = "mobileone_s0"
+            elif os.path.exists(m1_path):
+                session = create_ort_session(m1_path, intra_op_threads=intra_op_threads)
+                resolved_backbone = "mobileone_s0"
+            else:
+                raise FileNotFoundError(
+                    f"No gaze ONNX weights found in {_WEIGHTS_DIR}. Run: python scripts/fetch_models.py"
+                )
+        else:
+            path = os.path.join(_WEIGHTS_DIR, f"{backbone}_gaze.onnx")
+            if not os.path.exists(path):
+                raise FileNotFoundError(
+                    f"Gaze ONNX model not found at {path}. Run: python scripts/fetch_models.py"
+                )
+            session = create_ort_session(path, intra_op_threads=intra_op_threads)
+            resolved_backbone = backbone
+
+        self.backbone = resolved_backbone
+        self._session = session
         self._input_name = self._session.get_inputs()[0].name
         self._output_names = [o.name for o in self._session.get_outputs()]
         self._margin = margin
-        logger.info("[gaze_onnx] loaded %s_gaze.onnx", backbone)
+        self._lock = threading.Lock()
+        logger.info(
+            "[gaze_onnx] loaded %s_gaze.onnx (provider=%s)",
+            self.backbone,
+            self._session.get_providers()[0],
+        )
 
     def estimate(self, frame_bgr: np.ndarray, det: FaceDetection) -> Optional[GazeResult]:
         """Estimate gaze for one detected face. Returns None if the crop is unusable."""
         crop = self._aligned_crop(frame_bgr, det)
         if crop is None:
             return None
-        yaw_logits, pitch_logits = self._session.run(
-            self._output_names, {self._input_name: self._preprocess(crop)}
-        )
+        inp = self._preprocess(crop)
+        with self._lock:
+            yaw_logits, pitch_logits = self._session.run(
+                self._output_names, {self._input_name: inp}
+            )
         return GazeResult(
             yaw=round(self._decode(yaw_logits), 2),
             pitch=round(self._decode(pitch_logits), 2),

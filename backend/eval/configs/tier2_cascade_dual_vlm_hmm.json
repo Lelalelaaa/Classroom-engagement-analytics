@@ -1,0 +1,658 @@
+{
+  "model_type": "blend",
+  "classes": [
+    "on_task",
+    "desk_work",
+    "off_task"
+  ],
+  "feature_names": [
+    "abs_dev_yaw",
+    "dev_pitch",
+    "pitch_mean_3s",
+    "abs_yaw_max_3s",
+    "yaw_std_3s",
+    "yaw_x_pitch",
+    "gaze_minus_head_pitch",
+    "vlm_desk_minus_off",
+    "siglip_desk_minus_off"
+  ],
+  "mean": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "std": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "weights": {},
+  "poly_squared": false,
+  "min_confidence": 0.0,
+  "metadata": {
+    "selected_variant": "Cascade(tau=1.5) Blend HMM (SigLIP-B/16 -> CLIP-L/14)",
+    "backend": "rtmpose_cascade",
+    "gaze_backbone": "mobileone_s0",
+    "secondary_desk_context_model": "google/siglip-base-patch16-224",
+    "desk_context_model": "openai/clip-vit-large-patch14",
+    "carbon_gated": true,
+    "stabilized_desk_box_alpha": 0.35,
+    "loso_2fps_accuracy_all": 0.91,
+    "loso_2fps_macro_f1_all": 0.9016,
+    "loso_2fps_log_loss": 0.3106,
+    "loso_2fps_macro_roc_auc": 0.9679,
+    "loso_2fps_macro_pr_auc": 0.9326,
+    "train_samples": 767,
+    "n_clips": 3,
+    "shared_calibration": true
+  },
+  "temporal_filter": "hmm",
+  "hmm_stay_1s": 0.88,
+  "hmm_gamma": 0.4,
+  "blend_weight": 0.5,
+  "temperature": 1.0,
+  "cascade_feature": "siglip_desk_minus_off",
+  "cascade_tau": 1.5,
+  "submodels": {
+    "flat": {
+      "model_type": "logreg",
+      "classes": [
+        "on_task",
+        "desk_work",
+        "off_task"
+      ],
+      "feature_names": [
+        "abs_dev_yaw",
+        "dev_pitch",
+        "pitch_mean_3s",
+        "abs_yaw_max_3s",
+        "yaw_std_3s",
+        "yaw_x_pitch",
+        "gaze_minus_head_pitch",
+        "vlm_desk_minus_off",
+        "siglip_desk_minus_off"
+      ],
+      "mean": [
+        13.362806932272916,
+        12.748075079471615,
+        12.626388650767689,
+        14.940720931896822,
+        1.2800456829172142,
+        2.5298342239508425,
+        1.5350520634240912,
+        -0.40685332464146057,
+        -0.8208577574967408
+      ],
+      "std": [
+        15.26053242284482,
+        14.471325302085669,
+        14.373678212651756,
+        16.222398627463754,
+        2.2631975559778272,
+        3.9302400492695724,
+        9.658771491796506,
+        2.369107297914961,
+        1.9122556518161125
+      ],
+      "weights": {
+        "W": [
+          [
+            -0.7594997785824694,
+            -0.09867713784983045,
+            0.8581769164323009
+          ],
+          [
+            -1.243907273284446,
+            0.9216459865468213,
+            0.32226128673762405
+          ],
+          [
+            -1.1535812540090273,
+            1.007323139971918,
+            0.14625811403710798
+          ],
+          [
+            -0.6974821729681749,
+            0.10237458288319268,
+            0.5951075900849834
+          ],
+          [
+            -0.05812048790092461,
+            -0.25275036320500505,
+            0.31087085110592927
+          ],
+          [
+            -0.046521900826391516,
+            -0.24875615812716284,
+            0.29527805895355475
+          ],
+          [
+            -1.0978900195571393,
+            0.5349927528238533,
+            0.5628972667332861
+          ],
+          [
+            -0.3372212582161757,
+            0.8477232777903081,
+            -0.5105020195741315
+          ],
+          [
+            -0.3152764332773624,
+            0.8998719805869212,
+            -0.5845955473095575
+          ]
+        ],
+        "b": [
+          -0.5702578826648383,
+          -0.2863156186797744,
+          0.8565735013446086
+        ]
+      },
+      "poly_squared": false,
+      "min_confidence": 0.0,
+      "metadata": {
+        "l2": 3.0,
+        "converged": true
+      },
+      "temporal_filter": "ema",
+      "hmm_stay_1s": 0.88,
+      "hmm_gamma": 0.4,
+      "blend_weight": 0.5,
+      "temperature": 1.0,
+      "cascade_feature": "",
+      "cascade_tau": null
+    },
+    "hier": {
+      "model_type": "hierarchical_logreg",
+      "classes": [
+        "on_task",
+        "desk_work",
+        "off_task"
+      ],
+      "feature_names": [
+        "abs_dev_yaw",
+        "dev_pitch",
+        "pitch_mean_3s",
+        "abs_yaw_max_3s",
+        "yaw_std_3s",
+        "yaw_x_pitch",
+        "gaze_minus_head_pitch",
+        "vlm_desk_minus_off",
+        "siglip_desk_minus_off"
+      ],
+      "mean": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "std": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "weights": {},
+      "poly_squared": false,
+      "min_confidence": 0.0,
+      "metadata": {},
+      "temporal_filter": "ema",
+      "hmm_stay_1s": 0.88,
+      "hmm_gamma": 0.4,
+      "blend_weight": 0.5,
+      "temperature": 1.0,
+      "cascade_feature": "",
+      "cascade_tau": null,
+      "submodels": {
+        "stage1": {
+          "model_type": "binary_logreg",
+          "classes": [
+            "on_task"
+          ],
+          "feature_names": [
+            "abs_dev_yaw",
+            "dev_pitch",
+            "pitch_mean_3s",
+            "abs_yaw_max_3s",
+            "yaw_std_3s",
+            "yaw_x_pitch",
+            "gaze_minus_head_pitch"
+          ],
+          "mean": [
+            13.362806932272916,
+            12.748075079471615,
+            12.626388650767689,
+            14.940720931896822,
+            1.2800456829172142,
+            2.5298342239508425,
+            1.5350520634240912
+          ],
+          "std": [
+            15.26053242284482,
+            14.471325302085669,
+            14.373678212651756,
+            16.222398627463754,
+            2.2631975559778272,
+            3.9302400492695724,
+            9.658771491796506
+          ],
+          "weights": {
+            "w": [
+              -1.1612282924997843,
+              -1.8923476835791373,
+              -1.71045164433124,
+              -1.135933744088487,
+              -0.1406555363536981,
+              -0.19632155344846758,
+              -1.7821457598675183
+            ],
+            "b": [
+              -1.930670126538104
+            ]
+          },
+          "poly_squared": false,
+          "min_confidence": 0.0,
+          "metadata": {
+            "l2": 3.0,
+            "balanced": false,
+            "converged": true
+          },
+          "temporal_filter": "ema",
+          "hmm_stay_1s": 0.88,
+          "hmm_gamma": 0.4,
+          "blend_weight": 0.5,
+          "temperature": 1.0,
+          "cascade_feature": "",
+          "cascade_tau": null
+        },
+        "stage2": {
+          "model_type": "binary_logreg",
+          "classes": [
+            "desk_work"
+          ],
+          "feature_names": [
+            "abs_dev_yaw",
+            "abs_yaw_max_3s",
+            "yaw_std_3s",
+            "vlm_desk_minus_off",
+            "siglip_desk_minus_off"
+          ],
+          "mean": [
+            20.7206030801456,
+            22.79851506216861,
+            1.7761647449772342,
+            0.030417312072892787,
+            -0.8645779043280182
+          ],
+          "std": [
+            16.330124043126318,
+            17.11220581748483,
+            2.652742591325055,
+            2.6785030391565567,
+            2.17343980471698
+          ],
+          "weights": {
+            "w": [
+              -1.0323258651506164,
+              -0.9053952181860474,
+              -0.8135761474593122,
+              0.8846068952643733,
+              1.4725941769390123
+            ],
+            "b": [
+              -0.8996882987823892
+            ]
+          },
+          "poly_squared": false,
+          "min_confidence": 0.0,
+          "metadata": {
+            "l2": 3.0,
+            "balanced": true,
+            "converged": true
+          },
+          "temporal_filter": "ema",
+          "hmm_stay_1s": 0.88,
+          "hmm_gamma": 0.4,
+          "blend_weight": 0.5,
+          "temperature": 1.0,
+          "cascade_feature": "",
+          "cascade_tau": null
+        }
+      }
+    },
+    "fast": {
+      "model_type": "blend",
+      "classes": [
+        "on_task",
+        "desk_work",
+        "off_task"
+      ],
+      "feature_names": [
+        "abs_dev_yaw",
+        "dev_pitch",
+        "pitch_mean_3s",
+        "abs_yaw_max_3s",
+        "yaw_std_3s",
+        "yaw_x_pitch",
+        "gaze_minus_head_pitch",
+        "siglip_desk_minus_off"
+      ],
+      "mean": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "std": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "weights": {},
+      "poly_squared": false,
+      "min_confidence": 0.0,
+      "metadata": {},
+      "temporal_filter": "ema",
+      "hmm_stay_1s": 0.88,
+      "hmm_gamma": 0.4,
+      "blend_weight": 0.5,
+      "temperature": 1.0,
+      "cascade_feature": "",
+      "cascade_tau": null,
+      "submodels": {
+        "flat": {
+          "model_type": "logreg",
+          "classes": [
+            "on_task",
+            "desk_work",
+            "off_task"
+          ],
+          "feature_names": [
+            "abs_dev_yaw",
+            "dev_pitch",
+            "pitch_mean_3s",
+            "abs_yaw_max_3s",
+            "yaw_std_3s",
+            "yaw_x_pitch",
+            "gaze_minus_head_pitch",
+            "siglip_desk_minus_off"
+          ],
+          "mean": [
+            13.362806932272916,
+            12.748075079471615,
+            12.626388650767689,
+            14.940720931896822,
+            1.2800456829172142,
+            2.5298342239508425,
+            1.5350520634240912,
+            -0.8208577574967408
+          ],
+          "std": [
+            15.26053242284482,
+            14.471325302085669,
+            14.373678212651756,
+            16.222398627463754,
+            2.2631975559778272,
+            3.9302400492695724,
+            9.658771491796506,
+            1.9122556518161125
+          ],
+          "weights": {
+            "W": [
+              [
+                -0.8085797969954412,
+                0.08862244617540554,
+                0.7199573508200354
+              ],
+              [
+                -1.286814778781069,
+                1.0201271637449834,
+                0.26668761503608496
+              ],
+              [
+                -1.1771381978926696,
+                1.0315659859556159,
+                0.14557221193705377
+              ],
+              [
+                -0.7327487241180893,
+                0.06658956825989647,
+                0.666159155858192
+              ],
+              [
+                -0.085367312920413,
+                -0.2037235950854453,
+                0.2890909080058585
+              ],
+              [
+                -0.060813120578363584,
+                -0.3852307843792219,
+                0.44604390495758517
+              ],
+              [
+                -1.18941337705782,
+                0.7938812231219935,
+                0.39553215393582575
+              ],
+              [
+                -0.39613383836381383,
+                1.1967443280162757,
+                -0.8006104896524613
+              ]
+            ],
+            "b": [
+              -0.713999750713394,
+              -0.031236742985611736,
+              0.745236493699003
+            ]
+          },
+          "poly_squared": false,
+          "min_confidence": 0.0,
+          "metadata": {
+            "l2": 3.0,
+            "converged": true
+          },
+          "temporal_filter": "ema",
+          "hmm_stay_1s": 0.88,
+          "hmm_gamma": 0.4,
+          "blend_weight": 0.5,
+          "temperature": 1.0,
+          "cascade_feature": "",
+          "cascade_tau": null
+        },
+        "hier": {
+          "model_type": "hierarchical_logreg",
+          "classes": [
+            "on_task",
+            "desk_work",
+            "off_task"
+          ],
+          "feature_names": [
+            "abs_dev_yaw",
+            "dev_pitch",
+            "pitch_mean_3s",
+            "abs_yaw_max_3s",
+            "yaw_std_3s",
+            "yaw_x_pitch",
+            "gaze_minus_head_pitch",
+            "siglip_desk_minus_off"
+          ],
+          "mean": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "std": [
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "weights": {},
+          "poly_squared": false,
+          "min_confidence": 0.0,
+          "metadata": {},
+          "temporal_filter": "ema",
+          "hmm_stay_1s": 0.88,
+          "hmm_gamma": 0.4,
+          "blend_weight": 0.5,
+          "temperature": 1.0,
+          "cascade_feature": "",
+          "cascade_tau": null,
+          "submodels": {
+            "stage1": {
+              "model_type": "binary_logreg",
+              "classes": [
+                "on_task"
+              ],
+              "feature_names": [
+                "abs_dev_yaw",
+                "dev_pitch",
+                "pitch_mean_3s",
+                "abs_yaw_max_3s",
+                "yaw_std_3s",
+                "yaw_x_pitch",
+                "gaze_minus_head_pitch"
+              ],
+              "mean": [
+                13.362806932272916,
+                12.748075079471615,
+                12.626388650767689,
+                14.940720931896822,
+                1.2800456829172142,
+                2.5298342239508425,
+                1.5350520634240912
+              ],
+              "std": [
+                15.26053242284482,
+                14.471325302085669,
+                14.373678212651756,
+                16.222398627463754,
+                2.2631975559778272,
+                3.9302400492695724,
+                9.658771491796506
+              ],
+              "weights": {
+                "w": [
+                  -1.1612282924997843,
+                  -1.8923476835791373,
+                  -1.71045164433124,
+                  -1.135933744088487,
+                  -0.1406555363536981,
+                  -0.19632155344846758,
+                  -1.7821457598675183
+                ],
+                "b": [
+                  -1.930670126538104
+                ]
+              },
+              "poly_squared": false,
+              "min_confidence": 0.0,
+              "metadata": {
+                "l2": 3.0,
+                "balanced": false,
+                "converged": true
+              },
+              "temporal_filter": "ema",
+              "hmm_stay_1s": 0.88,
+              "hmm_gamma": 0.4,
+              "blend_weight": 0.5,
+              "temperature": 1.0,
+              "cascade_feature": "",
+              "cascade_tau": null
+            },
+            "stage2": {
+              "model_type": "binary_logreg",
+              "classes": [
+                "desk_work"
+              ],
+              "feature_names": [
+                "abs_dev_yaw",
+                "abs_yaw_max_3s",
+                "yaw_std_3s",
+                "siglip_desk_minus_off"
+              ],
+              "mean": [
+                20.7206030801456,
+                22.79851506216861,
+                1.7761647449772342,
+                -0.8645779043280182
+              ],
+              "std": [
+                16.330124043126318,
+                17.11220581748483,
+                2.652742591325055,
+                2.17343980471698
+              ],
+              "weights": {
+                "w": [
+                  -1.0256845420491063,
+                  -1.0533275831017281,
+                  -0.8254042207176011,
+                  1.915341276967808
+                ],
+                "b": [
+                  -0.8360605491064973
+                ]
+              },
+              "poly_squared": false,
+              "min_confidence": 0.0,
+              "metadata": {
+                "l2": 3.0,
+                "balanced": true,
+                "converged": true
+              },
+              "temporal_filter": "ema",
+              "hmm_stay_1s": 0.88,
+              "hmm_gamma": 0.4,
+              "blend_weight": 0.5,
+              "temperature": 1.0,
+              "cascade_feature": "",
+              "cascade_tau": null
+            }
+          }
+        }
+      }
+    }
+  }
+}

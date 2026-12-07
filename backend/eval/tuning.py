@@ -30,9 +30,9 @@ CONFIDENCE_WEIGHT: dict[str, float] = {"sure": 1.0, "unsure": 0.5}
 # parameters, and a teacher rating is itself a 3-level judgement — the grid is
 # meant to move the thresholds in the right direction, not find a global optimum.
 SEARCH_GRID: dict[str, list[float]] = {
-    "yaw_enter_deg":       [18.0, 22.0, 25.0, 28.0, 32.0],
-    "yaw_exit_deg":        [28.0, 32.0, 36.0, 40.0],
-    "desk_work_pitch_deg": [12.0, 15.0, 18.0, 22.0],
+    "yaw_enter_deg":       [12.0, 15.0, 18.0, 22.0, 25.0],
+    "yaw_exit_deg":        [16.0, 20.0, 24.0, 28.0, 32.0],
+    "desk_work_pitch_deg": [10.0, 12.0, 15.0, 18.0],
     "desk_work_weight":    [0.0, 0.5, 0.75, 1.0],
     "on_task_floor":       [0.4, 0.5, 0.6],
 }

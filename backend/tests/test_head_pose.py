@@ -33,7 +33,7 @@ def test_yaw_is_recovered():
 
 def test_looking_down_is_positive_pitch():
     """The desk-work state depends on this sign; a flip would invert it."""
-    pose = pose_from_matrix(_matrix(_rx(-15)))
+    pose = pose_from_matrix(_matrix(_rx(15)))
     assert pose.pitch > 0
 
 

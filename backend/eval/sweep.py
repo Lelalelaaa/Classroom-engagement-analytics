@@ -13,6 +13,7 @@ This is the finer of the two fitters. tune_from_feedback.py is the coarse
 teacher-rating version; they share the search grid in eval/tuning.py.
 """
 import argparse
+from dataclasses import replace
 import json
 import os
 import sys
@@ -44,7 +45,7 @@ def main() -> int:
     if not records:
         raise SystemExit(f"empty cache: {args.jsonl}")
 
-    base = AttentionConfig.from_settings(settings)
+    base = replace(AttentionConfig.from_settings(settings), classifier_path="")
     base_report = score_records(records, base, args.calibrate, base.calibration_seconds)
     base_f1 = _f1(base_report)
 

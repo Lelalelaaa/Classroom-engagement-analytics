@@ -162,3 +162,28 @@ def test_eye_gaze_is_ignored_below_the_pixel_gate():
 
     engine.observe(0, 3.5, HeadPose(0.0, 0.0, 0.0), gaze=(90.0, 0.0), face_px=120)
     assert engine.students[0].state is AttentionState.OFF_TASK
+
+
+def test_desk_work_max_yaw_rejects_turned_head_looking_down():
+    engine = AttentionEngine(_config(
+        yaw_enter_deg=25.0, yaw_exit_deg=32.0,
+        desk_work_pitch_deg=12.0, desk_work_max_yaw_deg=12.0,
+    ))
+    _calibrate(engine, {0: HeadPose(0.0, 0.0, 0.0)})
+
+    engine.observe(0, 3.0, HeadPose(yaw=18.0, pitch=25.0, roll=0.0), face_px=120)
+    assert engine.students[0].state is AttentionState.OFF_TASK
+
+    engine.observe(0, 3.5, HeadPose(yaw=5.0, pitch=25.0, roll=0.0), face_px=120)
+    assert engine.students[0].state is AttentionState.DESK_WORK
+
+
+def test_looking_up_past_threshold_is_off_task():
+    engine = AttentionEngine(_config(up_pitch_off_task_deg=15.0))
+    _calibrate(engine, {0: HeadPose(0.0, 0.0, 0.0)})
+
+    engine.observe(0, 3.0, HeadPose(yaw=0.0, pitch=-22.0, roll=0.0), face_px=120)
+    assert engine.students[0].state is AttentionState.OFF_TASK
+
+    engine.observe(0, 3.5, HeadPose(yaw=0.0, pitch=-8.0, roll=0.0), face_px=120)
+    assert engine.students[0].state is AttentionState.ON_TASK

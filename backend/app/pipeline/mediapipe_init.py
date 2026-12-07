@@ -17,6 +17,7 @@ pose available at zero extra inference cost (see head_pose.pose_from_matrix).
 """
 import os
 import queue
+import threading
 import urllib.request
 import numpy as np
 import cv2
@@ -77,7 +78,9 @@ class FacePipelineConfig:
 
     def __init__(self, max_faces: int = 40, crop_pool_size: int = 4):
         _ensure_model()
-        self._landmarker = self._build(max_faces)
+        self._max_faces = max_faces
+        self._landmarker = None
+        self._landmarker_lock = threading.Lock()
         # A FaceLandmarker cannot serve concurrent detect() calls, so the
         # worker pool borrows one instance each rather than sharing one.
         self._crop_pool: queue.Queue = queue.Queue()
@@ -99,7 +102,12 @@ class FacePipelineConfig:
         return mp_vision.FaceLandmarker.create_from_options(options)
 
     def process_frame(self, frame_bgr: np.ndarray) -> _ResultCompat:
-        return _ResultCompat(self._landmarker.detect(_to_mp_image(frame_bgr)))
+        if self._landmarker is None:
+            with self._landmarker_lock:
+                if self._landmarker is None:
+                    self._landmarker = self._build(self._max_faces)
+        with self._landmarker_lock:
+            return _ResultCompat(self._landmarker.detect(_to_mp_image(frame_bgr)))
 
     def process_crop(self, crop_bgr: np.ndarray) -> _ResultCompat:
         """Landmark a single pre-detected face crop. Safe to call from any worker."""

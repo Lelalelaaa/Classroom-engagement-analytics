@@ -23,6 +23,7 @@ one exists so a teacher who only watched their lesson back and said "engaged /
 so-so / not really" every five minutes can still move the model.
 """
 import argparse
+from dataclasses import replace
 import json
 import os
 import sys
@@ -129,7 +130,7 @@ def main() -> int:
     if not ratings:
         raise SystemExit(f"no ratings in {args.ratings}")
 
-    base = AttentionConfig.from_settings(settings)
+    base = replace(AttentionConfig.from_settings(settings), classifier_path="")
     base_eval = evaluate(
         segment_ratios(records, base, args.calibrate, base.calibration_seconds, args.segment_seconds),
         ratings, args.segment_seconds,

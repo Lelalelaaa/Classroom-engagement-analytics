@@ -22,29 +22,40 @@ geometry and nothing else.
 """
 import asyncio
 import logging
+import statistics
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
 
 from ..config import settings
-from .engagement_engine import AttentionConfig, AttentionEngine, AttentionState
+from .attention_classifier import compute_yunet_geometry
+from .engagement_engine import AttentionConfig, AttentionEngine, AttentionState, StudentAttention
 from .head_pose import HeadPose, angular_deviation, pose_from_matrix
 from .mediapipe_init import FacePipelineConfig
+from .scrfd_detector import create_face_detector
 from .tracker import FaceTracker
-from .yunet_detector import FaceDetection, YuNetDetector
+from .yunet_detector import FaceDetection
+
+_PRIMARY_VLM_FEATURES = ("vlm_desk_minus_off", "vlm_desk_minus_phone", "vlm_desk_minus_other")
 
 logger = logging.getLogger(__name__)
 executor = ThreadPoolExecutor(max_workers=settings.PIPELINE_WORKERS)
 
-_detector: Optional[YuNetDetector] = None
+_detector = None
 _gaze_model = None
 _gaze_load_failed = False
 _mp_pipeline: Optional[FacePipelineConfig] = None
 _sixdrepnet_model = None
 _sixdrepnet_load_failed = False
+_rtmpose_model = None
+_rtmpose_load_failed = False
+_desk_context_model = None
+_desk_context_load_failed = False
+_secondary_desk_context_model = None
+_secondary_desk_context_load_failed = False
 
 # The worker pool hits these loaders concurrently on the first frame. Without
 # the lock every worker sees `None` and builds its own copy — four MediaPipe
@@ -52,20 +63,14 @@ _sixdrepnet_load_failed = False
 _model_lock = threading.Lock()
 
 
-def _get_detector() -> YuNetDetector:
+def _get_detector():
     global _detector
     if _detector is not None:
         return _detector
     with _model_lock:
         if _detector is not None:
             return _detector
-        _detector = YuNetDetector(
-            settings.YUNET_MODEL_PATH,
-            score_threshold=settings.YUNET_SCORE_THRESHOLD,
-            nms_threshold=settings.YUNET_NMS_THRESHOLD,
-            tiling=settings.DETECT_TILING,
-            tile_overlap=settings.DETECT_TILE_OVERLAP,
-        )
+        _detector = create_face_detector(settings)
         return _detector
 
 
@@ -132,6 +137,84 @@ def _get_sixdrepnet_model():
         return _sixdrepnet_model
 
 
+def _get_rtmpose_model():
+    """Only loaded when settings.HEAD_POSE_BACKEND == "rtmpose_cascade" and MediaPipe fails."""
+    global _rtmpose_model, _rtmpose_load_failed
+    if _rtmpose_model is not None or _rtmpose_load_failed:
+        return _rtmpose_model
+    with _model_lock:
+        if _rtmpose_model is not None or _rtmpose_load_failed:
+            return _rtmpose_model
+        try:
+            from .rtmpose_onnx import RTMPoseONNX
+            _rtmpose_model = RTMPoseONNX(
+                settings.RTMPOSE_MODEL_PATH,
+                intra_op_threads=settings.ONNX_INTRA_OP_THREADS,
+            )
+        except Exception as exc:
+            _rtmpose_load_failed = True
+            logger.warning(
+                "[pipeline] RTMPose-M unavailable (%s). Falling back to MediaPipe only.", exc
+            )
+        return _rtmpose_model
+
+
+def _get_desk_context_model():
+    """Load primary CLIP visual desk-context ONNX scorer once when enabled."""
+    global _desk_context_model, _desk_context_load_failed
+    if not getattr(settings, "ENABLE_DESK_CONTEXT", False):
+        return None
+    if _desk_context_model is not None or _desk_context_load_failed:
+        return _desk_context_model
+    with _model_lock:
+        if _desk_context_model is not None or _desk_context_load_failed:
+            return _desk_context_model
+        try:
+            from .desk_context_onnx import DeskContextONNX
+            _desk_context_model = DeskContextONNX(
+                settings.DESK_CONTEXT_MODEL_PATH,
+                settings.DESK_CONTEXT_PROMPTS_PATH,
+                intra_op_threads=settings.ONNX_INTRA_OP_THREADS,
+            )
+        except Exception as exc:
+            _desk_context_load_failed = True
+            logger.warning(
+                "[pipeline] desk-context model unavailable (%s). Using pose+gaze features only.",
+                exc,
+            )
+        return _desk_context_model
+
+
+def _get_secondary_desk_context_model():
+    """Load fast SigLIP visual desk-context ONNX scorer once when enabled."""
+    global _secondary_desk_context_model, _secondary_desk_context_load_failed
+    if not getattr(settings, "ENABLE_DESK_CONTEXT", False):
+        return None
+    m_path = getattr(settings, "SECONDARY_DESK_CONTEXT_MODEL_PATH", "")
+    p_path = getattr(settings, "SECONDARY_DESK_CONTEXT_PROMPTS_PATH", "")
+    if not m_path or not p_path:
+        return None
+    if _secondary_desk_context_model is not None or _secondary_desk_context_load_failed:
+        return _secondary_desk_context_model
+    with _model_lock:
+        if _secondary_desk_context_model is not None or _secondary_desk_context_load_failed:
+            return _secondary_desk_context_model
+        try:
+            from .desk_context_onnx import DeskContextONNX
+            _secondary_desk_context_model = DeskContextONNX(
+                m_path,
+                p_path,
+                intra_op_threads=settings.ONNX_INTRA_OP_THREADS,
+            )
+        except Exception as exc:
+            _secondary_desk_context_load_failed = True
+            logger.warning(
+                "[pipeline] secondary desk-context model unavailable (%s).",
+                exc,
+            )
+        return _secondary_desk_context_model
+
+
 @dataclass
 class FaceObservation:
     """One student's measurement for one frame, in normalised overlay terms."""
@@ -142,6 +225,8 @@ class FaceObservation:
     pitch_dev: float = 0.0
     on_task_ratio: Optional[float] = None
     has_gaze: bool = False
+    hand_raising: bool = False
+    head_on_desk: bool = False
 
 
 class FrameDistributor:
@@ -157,13 +242,48 @@ class FrameDistributor:
         )
         self._gaze_cache: dict[int, tuple[float, float]] = {}
         self._gaze_seen_at: dict[int, int] = {}
+        self._desk_context_seen_at: dict[int, int] = {}
+        self._ema_boxes: dict[int, tuple[float, float, float, float]] = {}
+        self._cal_track_xs: dict[int, list[float]] = {}
+        self._seat_refs: list[tuple[float, HeadPose, Optional[float], Optional[float], Optional[float]]] = []
+        self._cpu_guard_logged = False
         self._frame_index = 0
 
+    def _stabilize_box(self, track_id: int, det: FaceDetection, alpha: float = 0.35) -> tuple[int, int, int, int]:
+        """EMA-smooth tracked face coordinates to suppress +-20px desk-crop jitter at 0 ms cost."""
+        prev = self._ema_boxes.get(track_id)
+        if prev is None:
+            sb = (float(det.x), float(det.y), float(det.w), float(det.h))
+        else:
+            sb = (
+                alpha * det.x + (1.0 - alpha) * prev[0],
+                alpha * det.y + (1.0 - alpha) * prev[1],
+                alpha * det.w + (1.0 - alpha) * prev[2],
+                alpha * det.h + (1.0 - alpha) * prev[3],
+            )
+        self._ema_boxes[track_id] = sb
+        return int(round(sb[0])), int(round(sb[1])), int(round(sb[2])), int(round(sb[3]))
+
     def start_calibration(self, now: float) -> None:
+        self._cal_track_xs.clear()
+        self._seat_refs.clear()
         self.engine.start_calibration(now)
 
     def finish_calibration(self) -> int:
-        return self.engine.finish_calibration()
+        count = self.engine.finish_calibration()
+        self._seat_refs.clear()
+        for tid, st in self.engine.students.items():
+            xs = self._cal_track_xs.get(tid)
+            if st.is_calibrated and st.reference is not None and xs:
+                self._seat_refs.append((
+                    statistics.median(xs),
+                    st.reference,
+                    st.ref_nose_x,
+                    st.ref_nose_y,
+                    st.ref_gaze_pitch,
+                ))
+        self._cal_track_xs.clear()
+        return count
 
     async def process_frame(self, frame_bgr: np.ndarray, now: float) -> list[FaceObservation]:
         loop = asyncio.get_running_loop()
@@ -191,19 +311,132 @@ class FrameDistributor:
             for track_id, det in tracked
         ])
 
+        stab_boxes: list[tuple[int, int, int, int]] = []
+        for (track_id, det), res in zip(tracked, results):
+            stab_boxes.append(self._stabilize_box(track_id, det))
+            x_norm = (det.x + det.w / 2.0) / max(1, w)
+            if self.engine.is_calibrating:
+                self._cal_track_xs.setdefault(track_id, []).append(x_norm)
+            elif self._seat_refs:
+                existing = self.engine.students.get(track_id)
+                if existing is None or not existing.is_calibrated:
+                    sx, rp, rnx, rny, rgp = min(
+                        self._seat_refs, key=lambda sr: abs(x_norm - sr[0])
+                    )
+                    if abs(x_norm - sx) <= 0.10:
+                        st = self.engine.students.setdefault(
+                            track_id, StudentAttention(track_id=track_id)
+                        )
+                        st.reference = rp
+                        st.ref_nose_x = rnx
+                        st.ref_nose_y = rny
+                        st.ref_gaze_pitch = rgp
+
+        desk_targets = self._select_desk_context_targets(tracked, results)
+        desk_scores: list[Optional[float]] = [None] * len(tracked)
+        desk_axes: list[Optional[dict[str, float]]] = [None] * len(tracked)
+        sec_desk_scores: list[Optional[float]] = [None] * len(tracked)
+        force_fast_flags: list[bool] = [False] * len(tracked)
+        if desk_targets:
+            clf = self.engine.classifier
+            fnames = clf.feature_names if clf is not None else []
+            uses_siglip = "siglip_desk_minus_off" in fnames
+            uses_primary = any(f in fnames for f in _PRIMARY_VLM_FEATURES)
+            uses_primary_axes = ("vlm_desk_minus_phone" in fnames) or ("vlm_desk_minus_other" in fnames)
+            target_indices = [i for i, (tid, _) in enumerate(tracked) if tid in desk_targets]
+            target_boxes = [stab_boxes[i] for i in target_indices]
+
+            if uses_siglip:
+                sig_model = _get_secondary_desk_context_model()
+                if sig_model is not None and target_boxes:
+                    raw_sig = await loop.run_in_executor(
+                        executor, sig_model.score_face_desks_batch, frame_bgr, target_boxes
+                    )
+                    for i, val in zip(target_indices, raw_sig):
+                        sec_desk_scores[i] = val
+
+                if uses_primary:
+                    desk_model = _get_desk_context_model()
+                    cascade_tau = getattr(clf, "cascade_tau", None)
+                    cascade_max_yaw = getattr(clf, "cascade_max_yaw", None)
+                    if desk_model is not None and sig_model is not None:
+                        if cascade_tau is not None:
+                            esc_indices = []
+                            for i in target_indices:
+                                sig_sc = sec_desk_scores[i]
+                                if sig_sc is None or not (0.0 < abs(sig_sc) < cascade_tau):
+                                    continue
+                                if cascade_max_yaw is not None:
+                                    yaw_i = self.engine.preview_abs_dev_yaw(
+                                        tracked[i][0], results[i][0], results[i][1], tracked[i][1].size_px
+                                    )
+                                    if yaw_i is not None and yaw_i >= cascade_max_yaw:
+                                        continue
+                                esc_indices.append(i)
+                        else:
+                            esc_indices = list(target_indices)
+                        if (
+                            esc_indices
+                            and not getattr(desk_model, "is_gpu", True)
+                            and getattr(desk_model, "model_size_mb", 0.0) > 500.0
+                        ):
+                            for skipped_i in esc_indices:
+                                force_fast_flags[skipped_i] = True
+                            esc_indices = []
+                            if not self._cpu_guard_logged:
+                                self._cpu_guard_logged = True
+                                logger.info(
+                                    "[pipeline] CPU host routing ambiguous desk crops to fast secondary VLM "
+                                    "(primary model %.0f MB > 500 MB).",
+                                    desk_model.model_size_mb,
+                                )
+                        if esc_indices:
+                            esc_boxes = [stab_boxes[i] for i in esc_indices]
+                            await self._run_primary_desk(
+                                loop, desk_model, frame_bgr, esc_indices, esc_boxes,
+                                uses_primary_axes, desk_scores, desk_axes,
+                            )
+                    elif desk_model is None and sig_model is not None:
+                        for i in target_indices:
+                            force_fast_flags[i] = True
+                    elif desk_model is not None:
+                        await self._run_primary_desk(
+                            loop, desk_model, frame_bgr, target_indices, target_boxes,
+                            uses_primary_axes, desk_scores, desk_axes,
+                        )
+            elif uses_primary:
+                desk_model = _get_desk_context_model()
+                if desk_model is not None and target_boxes:
+                    await self._run_primary_desk(
+                        loop, desk_model, frame_bgr, target_indices, target_boxes,
+                        uses_primary_axes, desk_scores, desk_axes,
+                    )
+
         observations: list[FaceObservation] = []
-        for (track_id, det), (pose, gaze) in zip(tracked, results):
+        for (track_id, det), res, desk_logit, d_axes, sec_desk_logit, f_fast in zip(
+            tracked, results, desk_scores, desk_axes, sec_desk_scores, force_fast_flags
+        ):
+            pose, gaze = res[0], res[1]
+            events = res[2] if len(res) > 2 else None
+
             if gaze is not None:
                 self._gaze_cache[track_id] = gaze
                 self._gaze_seen_at[track_id] = self._frame_index
-            blended_gaze = self._gaze_cache.get(track_id)
+            if desk_logit is not None or d_axes is not None or sec_desk_logit is not None:
+                self._desk_context_seen_at[track_id] = self._frame_index
 
+            gaze_input = gaze if self.engine._uses_separate_gaze_feature() else self._gaze_cache.get(track_id)
             student = self.engine.observe(
                 track_id=track_id,
                 now=now,
                 head_pose=pose,
-                gaze=blended_gaze,
+                gaze=gaze_input,
                 face_px=det.size_px,
+                yunet_geom=compute_yunet_geometry(det.landmarks),
+                extra_features={"_force_fast": 1.0} if f_fast else None,
+                desk_context_logit=desk_logit,
+                secondary_desk_context_logit=sec_desk_logit,
+                desk_context_axes=d_axes,
             )
 
             yaw_dev, pitch_dev = self._deviation(student, pose)
@@ -216,11 +449,38 @@ class FrameDistributor:
                 on_task_ratio=student.on_task_ratio(
                     now, self.config.window_seconds, self.config.desk_work_weight
                 ),
-                has_gaze=blended_gaze is not None,
+                has_gaze=(student.ema_gaze_pitch is not None or self._gaze_cache.get(track_id) is not None),
+                hand_raising=events.hand_raising if events is not None else False,
+                head_on_desk=events.head_on_desk if events is not None else False,
             ))
 
         self._forget_dropped_tracks()
         return observations
+
+    async def _run_primary_desk(
+        self,
+        loop,
+        desk_model,
+        frame_bgr: np.ndarray,
+        indices: list[int],
+        boxes: list[tuple[int, int, int, int]],
+        uses_axes: bool,
+        desk_scores: list[Optional[float]],
+        desk_axes: list[Optional[dict[str, float]]],
+    ) -> None:
+        if uses_axes and hasattr(desk_model, "score_face_desks_axes_batch"):
+            raw = await loop.run_in_executor(
+                executor, desk_model.score_face_desks_axes_batch, frame_bgr, boxes
+            )
+            for i, val in zip(indices, raw):
+                desk_axes[i] = val
+                desk_scores[i] = None if val is None else val.get("desk_minus_off")
+        else:
+            raw = await loop.run_in_executor(
+                executor, desk_model.score_face_desks_batch, frame_bgr, boxes
+            )
+            for i, val in zip(indices, raw):
+                desk_scores[i] = val
 
     def _deviation(self, student, pose: Optional[HeadPose]) -> tuple[float, float]:
         """Angles shown on the overlay are relative to the student's reference."""
@@ -255,15 +515,77 @@ class FrameDistributor:
         eligible.sort(key=lambda t: self._gaze_seen_at.get(t, -1))
         return set(eligible[: settings.GAZE_REFRESH_BUDGET])
 
+    def _select_desk_context_targets(
+        self,
+        tracked: list[tuple[int, FaceDetection]],
+        results: Optional[list] = None,
+    ) -> set[int]:
+        """Carbon-gated round-robin budget for batched visual desk-context scoring."""
+        if self.engine.is_calibrating:
+            return set()
+        clf = self.engine.classifier
+        if clf is None:
+            return set()
+        fnames = clf.feature_names
+        uses_siglip = "siglip_desk_minus_off" in fnames
+        uses_primary = any(f in fnames for f in _PRIMARY_VLM_FEATURES)
+        if not uses_siglip and not uses_primary:
+            return set()
+        sig_model = _get_secondary_desk_context_model() if uses_siglip else None
+        desk_model = _get_desk_context_model() if uses_primary else None
+        active_model = sig_model if sig_model is not None else desk_model
+        if active_model is None:
+            return set()
+        budget = max(0, int(getattr(settings, "DESK_CONTEXT_REFRESH_BUDGET", 4)))
+        if (
+            not getattr(active_model, "is_gpu", True)
+            and getattr(active_model, "model_size_mb", 0.0) > 500.0
+        ):
+            budget = min(budget, 1)
+            if not self._cpu_guard_logged:
+                self._cpu_guard_logged = True
+                logger.info(
+                    "[pipeline] CPU host running large desk-context model (%.0f MB); "
+                    "capping refresh budget to %d crop/frame to preserve FPS & energy.",
+                    active_model.model_size_mb,
+                    budget,
+                )
+        if budget == 0:
+            return set()
+        candidates: list[int] = []
+        for idx, (track_id, det) in enumerate(tracked):
+            if results is not None and idx < len(results):
+                pose, gaze = results[idx][0], results[idx][1]
+                if self.engine.would_be_clear_on_task(track_id, pose, gaze, det.size_px):
+                    continue
+            elif self.engine.is_clear_on_task_for_carbon_gate(track_id):
+                continue
+            candidates.append(track_id)
+        candidates.sort(key=lambda t: self._desk_context_seen_at.get(t, -1))
+        return set(candidates[:budget])
+
     def _analyse_face(
         self, frame_bgr: np.ndarray, det: FaceDetection, want_gaze: bool
-    ) -> tuple[Optional[HeadPose], Optional[tuple[float, float]]]:
-        """Runs on a worker thread: head pose always, eye gaze only when budgeted."""
-        pose = (
-            self._pose_sixdrepnet(frame_bgr, det)
-            if settings.HEAD_POSE_BACKEND == "sixdrepnet"
-            else self._pose_mediapipe(frame_bgr, det)
-        )
+    ):
+        """Runs on a worker thread: head pose always, eye gaze when budgeted, optional body events."""
+        events = None
+        if settings.HEAD_POSE_BACKEND == "sixdrepnet":
+            pose = self._pose_sixdrepnet(frame_bgr, det)
+        elif settings.HEAD_POSE_BACKEND == "cascade":
+            pose = self._pose_mediapipe(frame_bgr, det) or self._pose_sixdrepnet(frame_bgr, det)
+        elif settings.HEAD_POSE_BACKEND == "rtmpose_cascade":
+            pose = self._pose_mediapipe(frame_bgr, det)
+            if settings.ENABLE_BODY_EVENTS:
+                rtm_pose, events = self._pose_and_events_rtmpose(frame_bgr, det)
+                if pose is None:
+                    pose = rtm_pose
+            elif pose is None:
+                pose = self._pose_rtmpose(frame_bgr, det)
+        else:
+            pose = self._pose_mediapipe(frame_bgr, det)
+
+        if settings.ENABLE_BODY_EVENTS and events is None:
+            _, events = self._pose_and_events_rtmpose(frame_bgr, det)
 
         gaze = None
         if want_gaze:
@@ -276,6 +598,8 @@ class FrameDistributor:
             except Exception as exc:
                 logger.debug("[pipeline] eye gaze failed: %s", exc)
 
+        if settings.ENABLE_BODY_EVENTS:
+            return pose, gaze, events
         return pose, gaze
 
     def _pose_mediapipe(self, frame_bgr: np.ndarray, det: FaceDetection) -> Optional[HeadPose]:
@@ -308,12 +632,39 @@ class FrameDistributor:
             logger.debug("[pipeline] head pose (sixdrepnet) failed: %s", exc)
             return None
 
+    def _pose_rtmpose(self, frame_bgr: np.ndarray, det: FaceDetection) -> Optional[HeadPose]:
+        try:
+            model = _get_rtmpose_model()
+            if model is None:
+                return None
+            return model.estimate_head_pose(frame_bgr, (det.x, det.y, det.w, det.h))
+        except Exception as exc:
+            logger.debug("[pipeline] head pose (rtmpose) failed: %s", exc)
+            return None
+
+    def _pose_and_events_rtmpose(self, frame_bgr: np.ndarray, det: FaceDetection):
+        from .rtmpose_onnx import BodyEvents
+        try:
+            model = _get_rtmpose_model()
+            if model is None:
+                return None, BodyEvents()
+            return model.predict_pose_and_events(frame_bgr, (det.x, det.y, det.w, det.h))
+        except Exception as exc:
+            logger.debug("[pipeline] pose+events (rtmpose) failed: %s", exc)
+            return None, BodyEvents()
+
     def _forget_dropped_tracks(self) -> None:
         live = set(self.engine.students) & set(self.tracker._tracks)
         for track_id in list(self._gaze_cache):
             if track_id not in live:
                 self._gaze_cache.pop(track_id, None)
                 self._gaze_seen_at.pop(track_id, None)
+        for track_id in list(self._desk_context_seen_at):
+            if track_id not in live:
+                self._desk_context_seen_at.pop(track_id, None)
+        for track_id in list(self._ema_boxes):
+            if track_id not in live:
+                self._ema_boxes.pop(track_id, None)
         for track_id in list(self.engine.students):
             if track_id not in self.tracker._tracks:
                 self.engine.drop(track_id)
@@ -338,9 +689,14 @@ class FrameDistributor:
                 "on_task_ratio": None if o.on_task_ratio is None else round(o.on_task_ratio, 3),
                 "measured":      o.state.is_measured,
                 "has_gaze":      o.has_gaze,
+                **({"hand_raising": o.hand_raising, "head_on_desk": o.head_on_desk}
+                   if settings.ENABLE_BODY_EVENTS else {}),
             }
             for o in observations
         ]
+        if settings.ENABLE_BODY_EVENTS:
+            metrics["hand_raising_count"] = sum(1 for o in observations if o.hand_raising)
+            metrics["head_on_desk_count"] = sum(1 for o in observations if o.head_on_desk)
         metrics["detected_count"] = len(observations)
         metrics["gaze_model_loaded"] = _gaze_model is not None
         return metrics

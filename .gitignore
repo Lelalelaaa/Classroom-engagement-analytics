@@ -31,6 +31,9 @@ Thumbs.db
 
 # Model weights (downloaded, not vendored)
 backend/models/**/*.onnx
+backend/models/**/*.pt
+backend/models/scb5/
+backend/models/rtmpose/
 backend/app/pipeline/weights/*.onnx
 backend/app/pipeline/*.task
 

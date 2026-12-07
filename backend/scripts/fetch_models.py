@@ -36,9 +36,24 @@ MODELS = [
         "YuNet face detector",
     ),
     (
+        "models/face-detection/scrfd_10g.onnx",
+        "https://huggingface.co/yakhyo/uniface-weights/resolve/main/scrfd_10g.onnx",
+        "SCRFD-10G face detector (InsightFace)",
+    ),
+    (
+        "models/gaze-estimation/weights/resnet50_gaze.onnx",
+        "https://huggingface.co/yakhyo/uniface-weights/resolve/main/gaze_resnet50.onnx",
+        "Eye gaze (resnet50)",
+    ),
+    (
         "models/gaze-estimation/weights/resnet34_gaze.onnx",
         "https://github.com/yakhyo/gaze-estimation/releases/download/weights/resnet34_gaze.onnx",
         "Eye gaze (resnet34)",
+    ),
+    (
+        "models/gaze-estimation/weights/mobileone_s0_gaze.onnx",
+        "https://huggingface.co/yakhyo/uniface-weights/resolve/main/gaze_mobileone_s0.onnx",
+        "Eye gaze (mobileone_s0, fast CPU option)",
     ),
     (
         "models/gaze-estimation/weights/resnet18_gaze.onnx",
