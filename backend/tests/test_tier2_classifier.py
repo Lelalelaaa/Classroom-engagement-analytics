@@ -6,6 +6,7 @@ from app.pipeline.attention_classifier import (
     TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
     TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES,
     TIER2_BENCHMAX_V2_UNION_FEATURE_NAMES,
+    TIER2_BENCHMAX_V5_UNION_FEATURE_NAMES,
     TIER2_COMPACT_FEATURE_NAMES,
     TIER2_COMPACT7_GAZE_FEATURE_NAMES,
     TIER2_COMPACT8_GAZE_VLM_FEATURE_NAMES,
@@ -196,13 +197,13 @@ def test_default_settings_load_tier2_compact8_gaze_clip_classifier():
     cfg = AttentionConfig.from_settings(settings)
     engine = AttentionEngine(cfg)
     assert engine.classifier is not None
-    assert engine.classifier.feature_names == list(TIER2_BENCHMAX_V2_UNION_FEATURE_NAMES)
+    assert engine.classifier.feature_names == list(TIER2_BENCHMAX_V5_UNION_FEATURE_NAMES)
     assert engine.classifier.model_type == "cascade_logreg"
     assert engine.classifier.temporal_filter == "hmm"
     assert engine.classifier.hmm_stay_1s == pytest.approx(0.35)
     assert engine.classifier.hmm_gamma == pytest.approx(1.00)
-    assert engine.classifier.cascade_tau == pytest.approx(5.0)
-    assert engine.classifier.cascade_max_yaw == pytest.approx(35.0)
+    assert engine.classifier.cascade_tau == pytest.approx(6.0)
+    assert engine.classifier.cascade_max_yaw == pytest.approx(40.0)
     assert "pose_only" in engine.classifier.submodels
 
 
@@ -670,10 +671,11 @@ def test_cascade_pose_only_head_and_benchmax_v3_checkpoint(tmp_path):
     p2 = reloaded.predict_proba(clipped)
     assert p1 == pytest.approx(p2, abs=1e-9)
 
-    # Also verify shipped Benchmax v3 and v4 checkpoints load and score all 3 heads cleanly
+    # Also verify shipped Benchmax v3, v4, and v5 checkpoints load and score all 3 heads cleanly
     for fname in (
         "tier2_benchmax_v3_2room_cascade_hmm.json",
         "tier2_benchmax_v4_roomcal_cascade_hmm.json",
+        "tier2_benchmax_v5_roomcal_gazeyaw_geom_cascade_hmm.json",
     ):
         ckpt_path = Path(__file__).resolve().parents[1] / "eval" / "configs" / fname
         ckpt = TabularAttentionClassifier.load(ckpt_path)
@@ -748,6 +750,43 @@ def test_room_vlm_baseline_calibration_centers_cross_room_shift_and_resets():
     # start_calibration clears room VLM baselines
     eng_bright.start_calibration(10.0)
     assert eng_bright.center_secondary_vlm_logit(4.5) == pytest.approx(4.5, abs=1e-6)
+
+
+def test_attention_engine_calibrates_abs_gaze_dev_yaw_and_falls_back_under_40px():
+    cfg = AttentionConfig(
+        ema_alpha=1.0,
+        calibration_seconds=2.0,
+        feature_window_seconds=1.5,
+        min_face_px=24,
+        min_face_px_for_gaze=40,
+        gaze_yaw_sign=-1.0,
+        gaze_pitch_sign=-1.0,
+    )
+    sep_clf = TabularAttentionClassifier(
+        "logreg",
+        ["on_task", "desk_work", "off_task"],
+        list(TIER2_BENCHMAX_V5_UNION_FEATURE_NAMES),
+        np.zeros(len(TIER2_BENCHMAX_V5_UNION_FEATURE_NAMES)),
+        np.ones(len(TIER2_BENCHMAX_V5_UNION_FEATURE_NAMES)),
+        {"W": np.zeros((len(TIER2_BENCHMAX_V5_UNION_FEATURE_NAMES), 3)), "b": np.zeros(3)},
+    )
+    engine = AttentionEngine(cfg, classifier=sep_clf)
+    engine.start_calibration(0.0)
+    for t in (0.0, 0.5, 1.0):
+        # Raw gaze yaw = +5.0 with gaze_yaw_sign=-1.0 -> calibrated ref_gaze_yaw = -5.0
+        engine.extract_features(1, t, HeadPose(0.0, 0.0, 0.0), gaze=(5.0, 0.0), face_px=80)
+    engine.finish_calibration()
+    assert engine.students[1].ref_gaze_yaw == pytest.approx(-5.0)
+
+    # Head still straight (0 deg), eyes glance 22 deg sideways (raw gaze_yaw = -17.0 -> signed = +17.0, dev = 22.0)
+    _, glance_f = engine.extract_features(1, 3.0, HeadPose(0.0, 0.0, 0.0), gaze=(-17.0, 0.0), face_px=80)
+    assert glance_f["abs_dev_yaw"] == pytest.approx(0.0, abs=1e-6)
+    assert glance_f["abs_gaze_dev_yaw"] == pytest.approx(22.0, abs=1e-6)
+
+    # Sub-40px face drops gaze updates; once stale (>8.0s), abs_gaze_dev_yaw falls back to abs(dev_yaw)
+    _, stale_f = engine.extract_features(1, 12.0, HeadPose(14.0, 0.0, 0.0), gaze=None, face_px=31)
+    assert stale_f["abs_gaze_dev_yaw"] == pytest.approx(14.0, abs=1e-6)
+
 
 
 

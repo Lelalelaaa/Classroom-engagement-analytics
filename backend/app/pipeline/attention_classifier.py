@@ -91,6 +91,34 @@ TIER2_BENCHMAX_V2_UNION_FEATURE_NAMES: tuple[str, ...] = tuple(
     dict.fromkeys([*TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES, *TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES])
 )
 
+TIER2_BENCHMAX_V5_HEAVY_FEATURE_NAMES: tuple[str, ...] = (
+    *TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES,
+    "abs_gaze_dev_yaw",
+    "abs_dev_nose_x",
+)
+
+TIER2_BENCHMAX_V5_FAST_FEATURE_NAMES: tuple[str, ...] = (
+    *TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
+    "abs_gaze_dev_yaw",
+    "abs_dev_nose_x",
+    "dev_nose_y",
+)
+
+TIER2_BENCHMAX_V5_POSE_ONLY_FEATURE_NAMES: tuple[str, ...] = (
+    *TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
+    "abs_gaze_dev_yaw",
+    "abs_dev_nose_x",
+    "dev_nose_y",
+)
+
+TIER2_BENCHMAX_V5_UNION_FEATURE_NAMES: tuple[str, ...] = tuple(
+    dict.fromkeys([
+        *TIER2_BENCHMAX_V5_HEAVY_FEATURE_NAMES,
+        *TIER2_BENCHMAX_V5_FAST_FEATURE_NAMES,
+        *TIER2_BENCHMAX_V5_POSE_ONLY_FEATURE_NAMES,
+    ])
+)
+
 
 def smooth_class_probs(
     prev: Optional[dict[str, float]], raw: dict[str, float], alpha: float

@@ -124,6 +124,8 @@ class StudentAttention:
     ref_nose_y: Optional[float] = None
     ema_yaw: Optional[float] = None
     ema_pitch: Optional[float] = None
+    ref_gaze_yaw: Optional[float] = None
+    ema_gaze_yaw: Optional[float] = None
     ref_gaze_pitch: Optional[float] = None
     ema_gaze_pitch: Optional[float] = None
     last_gaze_t: Optional[float] = None
@@ -137,6 +139,7 @@ class StudentAttention:
     state: AttentionState = AttentionState.UNKNOWN
     _calibration: list[tuple[float, float]] = field(default_factory=list)
     _geom_calibration: list[tuple[float, float]] = field(default_factory=list)
+    _gaze_yaw_calibration: list[float] = field(default_factory=list)
     _gaze_pitch_calibration: list[float] = field(default_factory=list)
     _pose_window: deque = field(default_factory=deque)  # (t, dev_yaw, dev_pitch, dev_roll)
     _gaze_window: deque = field(default_factory=deque)  # (t, gaze_dev_pitch)
@@ -246,6 +249,7 @@ class AttentionEngine:
         for student in self.students.values():
             student._calibration.clear()
             student._geom_calibration.clear()
+            student._gaze_yaw_calibration.clear()
             student._gaze_pitch_calibration.clear()
 
     @property
@@ -266,6 +270,9 @@ class AttentionEngine:
                 student.ref_nose_x = statistics.median([g[0] for g in student._geom_calibration])
                 student.ref_nose_y = statistics.median([g[1] for g in student._geom_calibration])
                 student._geom_calibration.clear()
+            if len(student._gaze_yaw_calibration) >= 3:
+                student.ref_gaze_yaw = statistics.median(student._gaze_yaw_calibration)
+            student._gaze_yaw_calibration.clear()
             if len(student._gaze_pitch_calibration) >= 3:
                 student.ref_gaze_pitch = statistics.median(student._gaze_pitch_calibration)
             student._gaze_pitch_calibration.clear()
@@ -311,6 +318,12 @@ class AttentionEngine:
 
     def _fallback_gaze_pitch_reference(self) -> Optional[float]:
         refs = [s.ref_gaze_pitch for s in self.students.values() if s.ref_gaze_pitch is not None]
+        if not refs:
+            return None
+        return statistics.median(refs)
+
+    def _fallback_gaze_yaw_reference(self) -> Optional[float]:
+        refs = [s.ref_gaze_yaw for s in self.students.values() if s.ref_gaze_yaw is not None]
         if not refs:
             return None
         return statistics.median(refs)
@@ -439,7 +452,9 @@ class AttentionEngine:
             return student, False
 
         if gaze is not None and face_px >= self.config.min_face_px_for_gaze:
+            signed_gy = float(gaze[0] * self.config.gaze_yaw_sign)
             signed_gp = float(gaze[1] * self.config.gaze_pitch_sign)
+            student.ema_gaze_yaw = _ema(student.ema_gaze_yaw, signed_gy, self.config.ema_alpha)
             student.ema_gaze_pitch = _ema(student.ema_gaze_pitch, signed_gp, self.config.ema_alpha)
             student.last_gaze_t = now
         elif (
@@ -448,6 +463,7 @@ class AttentionEngine:
             and student.last_gaze_t is not None
             and (now - student.last_gaze_t) > 8.0
         ):
+            student.ema_gaze_yaw = None
             student.ema_gaze_pitch = None
             student.last_gaze_t = None
 
@@ -464,6 +480,8 @@ class AttentionEngine:
                 student._calibration.append((student.ema_yaw, student.ema_pitch))
             if yunet_geom is not None:
                 student._geom_calibration.append(yunet_geom)
+            if student.ema_gaze_yaw is not None:
+                student._gaze_yaw_calibration.append(student.ema_gaze_yaw)
             if student.ema_gaze_pitch is not None:
                 student._gaze_pitch_calibration.append(student.ema_gaze_pitch)
             return student, False
@@ -732,6 +750,16 @@ class AttentionEngine:
             else float(self.center_secondary_vlm_logit(student.ema_secondary_desk_context))
         )
 
+        gaze_yaw_ref = (
+            student.ref_gaze_yaw
+            if student.ref_gaze_yaw is not None
+            else self._fallback_gaze_yaw_reference()
+        )
+        if student.ema_gaze_yaw is not None and gaze_yaw_ref is not None:
+            abs_gaze_dev_yaw = abs(float(student.ema_gaze_yaw - gaze_yaw_ref))
+        else:
+            abs_gaze_dev_yaw = abs(dev_yaw)
+
         feats: dict[str, float] = {
             "abs_dev_yaw":           abs(dev_yaw),
             "dev_yaw":               dev_yaw,
@@ -747,6 +775,7 @@ class AttentionEngine:
             "dev_nose_y":            dev_nose_y,
             "mp_failed":             mp_failed,
             "yaw_x_pitch":           abs(dev_yaw) * max(0.0, dev_pitch) / 100.0,
+            "abs_gaze_dev_yaw":      abs_gaze_dev_yaw,
             "gaze_dev_pitch":        gaze_dev_pitch,
             "gaze_pitch_mean_3s":    gaze_pitch_mean_3s,
             "gaze_minus_head_pitch": gaze_minus_head_pitch,

@@ -44,6 +44,10 @@ from app.pipeline.attention_classifier import (                             # no
     TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES,
     TIER2_BENCHMAX_V2_UNION_FEATURE_NAMES,
     TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
+    TIER2_BENCHMAX_V5_FAST_FEATURE_NAMES,
+    TIER2_BENCHMAX_V5_HEAVY_FEATURE_NAMES,
+    TIER2_BENCHMAX_V5_POSE_ONLY_FEATURE_NAMES,
+    TIER2_BENCHMAX_V5_UNION_FEATURE_NAMES,
     TIER2_COMPACT7_GAZE_FEATURE_NAMES,
     TIER2_COMPACT8_GAZE_VLM_FEATURE_NAMES,
     TabularAttentionClassifier,
@@ -677,6 +681,7 @@ def eval_benchmax_v3_variant(
     ls: float = 0.0,
     room_balanced: bool = True,
     pose_only_no_frontal_off: bool = True,
+    l2_pose: Optional[float] = None,
 ) -> dict:
     st = pk["st"]; ann_idx = pk["ann_idx"]; folds = pk["folds"]; f2i = pk["f2i"]
     X = pk["X"]; SIG = pk["SIG"]; YAW = pk["YAW"]; IS_A = pk["IS_A"]
@@ -704,7 +709,8 @@ def eval_benchmax_v3_variant(
 
         cf = fit_weighted_logreg_ls(X[tr_v][:, fc], y_v, fast_fn, sample_mult=m_v, l2=l2, ls=ls)
         ch = fit_weighted_logreg_ls(X[tr_v][:, hc], y_v, heavy_fn, sample_mult=m_v, l2=l2, ls=ls)
-        cp = fit_weighted_logreg_ls(X[tr_p][:, pc], y_p, pose_only_fn, sample_mult=m_p, l2=l2, ls=ls)
+        l2_p = l2 if l2_pose is None else float(l2_pose)
+        cp = fit_weighted_logreg_ls(X[tr_p][:, pc], y_p, pose_only_fn, sample_mult=m_p, l2=l2_p, ls=ls)
 
         Pf = eb2._batch_prob(cf, X, sub_idx, fc)
         Pp = eb2._batch_prob(cp, X, sub_idx, pc)
@@ -814,7 +820,7 @@ def build_benchmax_v4_streams(
         return HeadPose(*rp_raw)
 
     # ── Room 1 (one continuous classroom session across IMG_6585/6586/6587) ────
-    r1_shared_refs: list[tuple[float, HeadPose, Optional[float], Optional[float], Optional[float]]] = []
+    r1_shared_refs: list[tuple[float, HeadPose, Optional[float], Optional[float], Optional[float], Optional[float]]] = []
     r1_room_state: Optional[tuple] = None
     for clip_idx, (clip_id, (obs_list, cal_sec)) in enumerate(r1_by_clip.items()):
         group_map = tt2._assign_clip_groups(obs_list, shared_students=True)
@@ -857,16 +863,16 @@ def build_benchmax_v4_streams(
                         if st.is_calibrated and st.reference is not None and cal_xs.get(c_tid):
                             r1_shared_refs.append((
                                 statistics.median(cal_xs[c_tid]),
-                                st.reference, st.ref_nose_x, st.ref_nose_y, st.ref_gaze_pitch,
+                                st.reference, st.ref_nose_x, st.ref_nose_y, st.ref_gaze_pitch, st.ref_gaze_yaw,
                             ))
             seat_idx: Optional[int] = None
             if cal_end is None and r1_shared_refs:
                 seat_idx = min(range(len(r1_shared_refs)), key=lambda si: abs(obs.x_center - r1_shared_refs[si][0]))
                 ex = engine.students.get(tid)
                 if ex is None or not ex.is_calibrated:
-                    _, rp, rnx, rny, rgp = r1_shared_refs[seat_idx]
+                    _, rp, rnx, rny, rgp, rgy = r1_shared_refs[seat_idx]
                     st = engine.students.setdefault(tid, StudentAttention(track_id=tid))
-                    st.reference, st.ref_nose_x, st.ref_nose_y, st.ref_gaze_pitch = rp, rnx, rny, rgp
+                    st.reference, st.ref_nose_x, st.ref_nose_y, st.ref_gaze_pitch, st.ref_gaze_yaw = rp, rnx, rny, rgp, rgy
 
             used_rtm = obs.mp_pose is None and obs.rtm_pose is not None
             pose = _scaled_rtm_pose(obs.mp_pose if obs.mp_pose is not None else obs.rtm_pose, used_rtm)
@@ -917,7 +923,7 @@ def build_benchmax_v4_streams(
     engine = AttentionEngine(replace(base_cfg, calibration_seconds=cal_sec), classifier=dummy_c8)
     first_t = r2_obs[0].t if r2_obs else 0.0
     cal_xy: dict[int, list[tuple[float, float]]] = {}
-    seat_refs: list[tuple[float, float, HeadPose, Optional[float], Optional[float], Optional[float]]] = []
+    seat_refs: list[tuple[float, float, HeadPose, Optional[float], Optional[float], Optional[float], Optional[float]]] = []
     cal_end = first_t + cal_sec
     engine.start_calibration(first_t)
 
@@ -935,18 +941,18 @@ def build_benchmax_v4_streams(
                     seat_refs.append((
                         statistics.median(p[0] for p in pts),
                         statistics.median(p[1] for p in pts),
-                        st.reference, st.ref_nose_x, st.ref_nose_y, st.ref_gaze_pitch,
+                        st.reference, st.ref_nose_x, st.ref_nose_y, st.ref_gaze_pitch, st.ref_gaze_yaw,
                     ))
         seat_idx = None
         if cal_end is None and seat_refs:
             near_idx = min(range(len(seat_refs)), key=lambda si: math.hypot(obs.x_center - seat_refs[si][0], yc - seat_refs[si][1]))
-            sx, sy, rp, rnx, rny, rgp = seat_refs[near_idx]
+            sx, sy, rp, rnx, rny, rgp, rgy = seat_refs[near_idx]
             if math.hypot(obs.x_center - sx, yc - sy) <= 0.12:
                 seat_idx = near_idx
                 ex = engine.students.get(tid)
                 if ex is None or not ex.is_calibrated:
                     st = engine.students.setdefault(tid, StudentAttention(track_id=tid))
-                    st.reference, st.ref_nose_x, st.ref_nose_y, st.ref_gaze_pitch = rp, rnx, rny, rgp
+                    st.reference, st.ref_nose_x, st.ref_nose_y, st.ref_gaze_pitch, st.ref_gaze_yaw = rp, rnx, rny, rgp, rgy
 
         used_rtm = False
         if obs.face_px < rtm_under_px and obs.rtm_pose is not None:
@@ -1003,12 +1009,16 @@ def export_benchmax_v3_model(
     cpu_rep: dict,
     dvis_thr: float = 0.70,
     l2: float = 5.0,
-    tau: float = 5.0,
-    yaw_c: float = 35.0,
+    l2_pose: Optional[float] = None,
+    tau: float = 6.0,
+    yaw_c: float = 40.0,
     stay_1s: float = 0.35,
     gamma: float = 1.00,
     pose_only_no_frontal_off: bool = True,
-    version_tag: str = "Benchmax v4",
+    version_tag: str = "Benchmax v5",
+    heavy_fn: Optional[tuple[str, ...]] = None,
+    fast_fn: Optional[tuple[str, ...]] = None,
+    pose_only_fn: Optional[tuple[str, ...]] = None,
 ) -> TabularAttentionClassifier:
     ann_idx = np.array(pk_r50_g40["ann_idx"], dtype=np.int64)
     f2i = pk_r50_g40["f2i"]
@@ -1016,6 +1026,11 @@ def export_benchmax_v3_model(
     YAW = pk_r50_g40["YAW"]
     DVIS = X[:, f2i["desk_vis"]]
     is_r2 = np.array([str(g).startswith("r2_") for g in G], dtype=bool)
+
+    heavy_fn = heavy_fn or TIER2_BENCHMAX_V5_HEAVY_FEATURE_NAMES
+    fast_fn = fast_fn or TIER2_BENCHMAX_V5_FAST_FEATURE_NAMES
+    pose_only_fn = pose_only_fn or TIER2_BENCHMAX_V5_POSE_ONLY_FEATURE_NAMES
+    l2_p = l2 if l2_pose is None else float(l2_pose)
 
     vis_idx = ann_idx[DVIS[ann_idx] >= dvis_thr]
     y_vis = [DEFAULT_CLASSES[Y[i]] for i in vis_idx]
@@ -1028,18 +1043,15 @@ def export_benchmax_v3_model(
     y_po = [DEFAULT_CLASSES[Y[i]] for i in po_idx]
     m_po = _room_balanced_mult(is_r2[po_idx])
 
-    hc = [f2i[c] for c in TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES]
-    fc = [f2i[c] for c in TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES]
-    pc = [f2i[c] for c in TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES]
+    hc = [f2i[c] for c in heavy_fn]
+    fc = [f2i[c] for c in fast_fn]
+    pc = [f2i[c] for c in pose_only_fn]
 
-    ch = fit_weighted_logreg_ls(X[vis_idx][:, hc], y_vis, TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES, sample_mult=m_vis, l2=l2)
-    cf = fit_weighted_logreg_ls(X[vis_idx][:, fc], y_vis, TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES, sample_mult=m_vis, l2=l2)
-    cp = fit_weighted_logreg_ls(X[po_idx][:, pc], y_po, TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES, sample_mult=m_po, l2=l2)
+    ch = fit_weighted_logreg_ls(X[vis_idx][:, hc], y_vis, heavy_fn, sample_mult=m_vis, l2=l2)
+    cf = fit_weighted_logreg_ls(X[vis_idx][:, fc], y_vis, fast_fn, sample_mult=m_vis, l2=l2)
+    cp = fit_weighted_logreg_ls(X[po_idx][:, pc], y_po, pose_only_fn, sample_mult=m_po, l2=l2_p)
 
-    union_feats = list(dict.fromkeys([
-        *TIER2_BENCHMAX_V2_UNION_FEATURE_NAMES,
-        *TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
-    ]))
+    union_feats = list(dict.fromkeys([*heavy_fn, *fast_fn, *pose_only_fn]))
     ov_gpu = gpu_rep["overall"]
     ov_cpu = cpu_rep["overall"]
     clf = TabularAttentionClassifier(
@@ -1292,6 +1304,37 @@ def main() -> int:
             flush=True,
         )
 
+    print("\n================ SECTION E: BENCHMAX V5 (ROOMCAL + GAZE_YAW + SCRFD GEOM + CASCADE t=6/y=40 + POSE L2=10) ================", flush=True)
+    v5_gpu = eval_benchmax_v3_variant(
+        "Benchmax v5 GPU (RoomCal+GazeYaw+Geom t=6, y=40)",
+        pk_v4_gpu,
+        TIER2_BENCHMAX_V5_HEAVY_FEATURE_NAMES,
+        TIER2_BENCHMAX_V5_FAST_FEATURE_NAMES,
+        TIER2_BENCHMAX_V5_POSE_ONLY_FEATURE_NAMES,
+        dvis_thr=0.70, l2=5.0, l2_pose=10.0, stay_1s=0.35, gamma=1.00, tau=6.0, yaw_c=40.0,
+        room_balanced=True, pose_only_no_frontal_off=True,
+    )
+    v5_cpu = eval_benchmax_v3_variant(
+        "Benchmax v5 CPU Fallback (M1 Fast + pose_only)",
+        pk_v4_cpu,
+        TIER2_BENCHMAX_V5_FAST_FEATURE_NAMES,
+        TIER2_BENCHMAX_V5_FAST_FEATURE_NAMES,
+        TIER2_BENCHMAX_V5_POSE_ONLY_FEATURE_NAMES,
+        dvis_thr=0.70, l2=5.0, l2_pose=10.0, stay_1s=0.35, gamma=1.00, tau=None,
+        room_balanced=True, pose_only_no_frontal_off=True,
+    )
+    for vr in (v5_gpu, v5_cpu):
+        ov = vr["overall"]; r1 = vr["room1"]; r2 = vr["room2"]
+        lr12 = vr["loro"]["R1_to_R2"]; lr21 = vr["loro"]["R2_to_R1"]
+        print(
+            f"  {vr['name']:52s} | All={ov['accuracy_all']:.4f}/{ov['macro_f1_all']:.4f} MCC={ov['mcc']:.4f} "
+            f"LL={ov['log_loss']:.4f} ECE={ov['ece']:.4f} mROC={ov['macro_roc_auc']:.4f} | "
+            f"R1={r1['acc']:.3f} R2={r2['acc']:.3f}/{r2['mac_f1']:.3f} "
+            f"(s2={vr['r2_s2']['acc']:.3f} s3={vr['r2_s3']['acc']:.3f}) | "
+            f"LORO({lr12['acc']:.3f},{lr21['acc']:.3f})",
+            flush=True,
+        )
+
     out_payload = {
         "zero_shot_room1_to_room2": {
             "gpu_r50_g40": zs_r50_g40,
@@ -1310,6 +1353,10 @@ def main() -> int:
             "gpu_t5_l5": v4_gpu,
             "cpu_m1_l5": v4_cpu,
         },
+        "benchmax_v5": {
+            "gpu_t6_y40_lp10": v5_gpu,
+            "cpu_m1_lp10": v5_cpu,
+        },
     }
     os.makedirs(os.path.dirname(args.out_report) or ".", exist_ok=True)
     with open(args.out_report, "w", encoding="utf-8") as fh:
@@ -1317,8 +1364,23 @@ def main() -> int:
     print(f"\n[benchmax_2room] Full report saved -> {args.out_report}", flush=True)
 
     if args.export_model:
-        export_benchmax_v3_model(pk_v4_gpu, args.export_model, v4_gpu, v4_cpu, version_tag="Benchmax v4")
-        print(f"[benchmax_2room] Exported Benchmax v4 checkpoint -> {args.export_model}", flush=True)
+        export_benchmax_v3_model(
+            pk_v4_gpu,
+            args.export_model,
+            v5_gpu,
+            v5_cpu,
+            l2=5.0,
+            l2_pose=10.0,
+            tau=6.0,
+            yaw_c=40.0,
+            stay_1s=0.35,
+            gamma=1.00,
+            version_tag="Benchmax v5",
+            heavy_fn=TIER2_BENCHMAX_V5_HEAVY_FEATURE_NAMES,
+            fast_fn=TIER2_BENCHMAX_V5_FAST_FEATURE_NAMES,
+            pose_only_fn=TIER2_BENCHMAX_V5_POSE_ONLY_FEATURE_NAMES,
+        )
+        print(f"[benchmax_2room] Exported Benchmax v5 checkpoint -> {args.export_model}", flush=True)
     return 0
 
 

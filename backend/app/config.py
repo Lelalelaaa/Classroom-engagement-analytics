@@ -107,7 +107,7 @@ class Settings(BaseSettings):
     ONTASK_FLOOR:            float = 0.5    # TODO: assumed — "below floor" = struggling
     CALIBRATION_SECONDS:     float = 5.0    # TODO: assumed — 5s of "look at the board"
     ATTENTION_CONFIG_PATH:   str   = ""     # YAML from eval/sweep.py or tune_from_feedback.py; empty = defaults above
-    ATTENTION_CLASSIFIER_PATH: str = "eval/configs/tier2_benchmax_v4_roomcal_cascade_hmm.json"  # JSON from eval; empty = rule-based Tier 1
+    ATTENTION_CLASSIFIER_PATH: str = "eval/configs/tier2_benchmax_v5_roomcal_gazeyaw_geom_cascade_hmm.json"  # JSON from eval; empty = rule-based Tier 1
 
     # ── Tracking ─────────────────────────────────────────────────────────────
     TRACK_IOU_THRESHOLD:     float = 0.3    # TODO: assumed — seated students move little

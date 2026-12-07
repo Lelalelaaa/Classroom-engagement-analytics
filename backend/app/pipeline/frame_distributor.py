@@ -247,7 +247,7 @@ class FrameDistributor:
         self._desk_context_seen_at: dict[int, int] = {}
         self._ema_boxes: dict[int, tuple[float, float, float, float]] = {}
         self._cal_track_xy: dict[int, list[tuple[float, float]]] = {}
-        self._seat_refs: list[tuple[float, float, HeadPose, Optional[float], Optional[float], Optional[float]]] = []
+        self._seat_refs: list[tuple[float, float, HeadPose, Optional[float], Optional[float], Optional[float], Optional[float]]] = []
         self._cpu_guard_logged = False
         self._frame_index = 0
 
@@ -284,6 +284,7 @@ class FrameDistributor:
                     st.ref_nose_x,
                     st.ref_nose_y,
                     st.ref_gaze_pitch,
+                    st.ref_gaze_yaw,
                 ))
         self._cal_track_xy.clear()
         return count
@@ -328,7 +329,7 @@ class FrameDistributor:
                     range(len(self._seat_refs)),
                     key=lambda si: math.hypot(x_norm - self._seat_refs[si][0], y_norm - self._seat_refs[si][1]),
                 )
-                sx, sy, rp, rnx, rny, rgp = self._seat_refs[near_idx]
+                sx, sy, rp, rnx, rny, rgp, rgy = self._seat_refs[near_idx]
                 if math.hypot(x_norm - sx, y_norm - sy) <= 0.12:
                     seat_idx = near_idx
                     existing = self.engine.students.get(track_id)
@@ -340,6 +341,7 @@ class FrameDistributor:
                         st.ref_nose_x = rnx
                         st.ref_nose_y = rny
                         st.ref_gaze_pitch = rgp
+                        st.ref_gaze_yaw = rgy
             seat_ids.append(seat_idx)
 
         min_vis = float(getattr(settings, "MIN_DESK_CROP_VISIBILITY", 0.70))
