@@ -199,8 +199,8 @@ def test_default_settings_load_tier2_compact8_gaze_clip_classifier():
     assert engine.classifier.feature_names == list(TIER2_BENCHMAX_V2_UNION_FEATURE_NAMES)
     assert engine.classifier.model_type == "cascade_logreg"
     assert engine.classifier.temporal_filter == "hmm"
-    assert engine.classifier.hmm_stay_1s == pytest.approx(0.86)
-    assert engine.classifier.hmm_gamma == pytest.approx(0.40)
+    assert engine.classifier.hmm_stay_1s == pytest.approx(0.35)
+    assert engine.classifier.hmm_gamma == pytest.approx(1.00)
     assert engine.classifier.cascade_tau == pytest.approx(5.0)
     assert engine.classifier.cascade_max_yaw == pytest.approx(35.0)
     assert "pose_only" in engine.classifier.submodels

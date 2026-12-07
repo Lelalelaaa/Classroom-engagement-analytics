@@ -670,12 +670,13 @@ def eval_benchmax_v3_variant(
     pose_only_fn: tuple[str, ...],
     dvis_thr: float = 0.70,
     l2: float = 5.0,
-    stay_1s: float = 0.86,
-    gamma: float = 0.40,
+    stay_1s: float = 0.35,
+    gamma: float = 1.00,
     tau: Optional[float] = 5.0,
     yaw_c: float = 35.0,
     ls: float = 0.0,
     room_balanced: bool = True,
+    pose_only_no_frontal_off: bool = True,
 ) -> dict:
     st = pk["st"]; ann_idx = pk["ann_idx"]; folds = pk["folds"]; f2i = pk["f2i"]
     X = pk["X"]; SIG = pk["SIG"]; YAW = pk["YAW"]; IS_A = pk["IS_A"]
@@ -687,16 +688,23 @@ def eval_benchmax_v3_variant(
     pc = [f2i[c] for c in pose_only_fn]
 
     def pred_raw(tr_idx: np.ndarray, sub_idx: np.ndarray) -> np.ndarray:
-        y_tr = [DEFAULT_CLASSES[Y[i]] for i in tr_idx]
-        m_all = _room_balanced_mult(is_r2[tr_idx]) if room_balanced else None
         v_mask = DVIS[tr_idx] >= dvis_thr
         tr_v = tr_idx[v_mask] if int(np.sum(v_mask)) > 50 else tr_idx
         y_v = [DEFAULT_CLASSES[Y[i]] for i in tr_v]
         m_v = _room_balanced_mult(is_r2[tr_v]) if room_balanced else None
 
+        if pose_only_no_frontal_off:
+            off_idx = DEFAULT_CLASSES.index("off_task")
+            po_mask = ~((Y[tr_idx] == off_idx) & (YAW[tr_idx] < 25.0))
+            tr_p = tr_idx[po_mask]
+        else:
+            tr_p = tr_idx
+        y_p = [DEFAULT_CLASSES[Y[i]] for i in tr_p]
+        m_p = _room_balanced_mult(is_r2[tr_p]) if room_balanced else None
+
         cf = fit_weighted_logreg_ls(X[tr_v][:, fc], y_v, fast_fn, sample_mult=m_v, l2=l2, ls=ls)
         ch = fit_weighted_logreg_ls(X[tr_v][:, hc], y_v, heavy_fn, sample_mult=m_v, l2=l2, ls=ls)
-        cp = fit_weighted_logreg_ls(X[tr_idx][:, pc], y_tr, pose_only_fn, sample_mult=m_all, l2=l2, ls=ls)
+        cp = fit_weighted_logreg_ls(X[tr_p][:, pc], y_p, pose_only_fn, sample_mult=m_p, l2=l2, ls=ls)
 
         Pf = eb2._batch_prob(cf, X, sub_idx, fc)
         Pp = eb2._batch_prob(cp, X, sub_idx, pc)
@@ -769,20 +777,27 @@ def export_benchmax_v3_model(
     l2: float = 5.0,
     tau: float = 5.0,
     yaw_c: float = 35.0,
-    stay_1s: float = 0.86,
-    gamma: float = 0.40,
+    stay_1s: float = 0.35,
+    gamma: float = 1.00,
+    pose_only_no_frontal_off: bool = True,
 ) -> TabularAttentionClassifier:
     ann_idx = np.array(pk_r50_g40["ann_idx"], dtype=np.int64)
     f2i = pk_r50_g40["f2i"]
     X = pk_r50_g40["X"]; Y = pk_r50_g40["Y"]; G = pk_r50_g40["G"]
+    YAW = pk_r50_g40["YAW"]
     DVIS = X[:, f2i["desk_vis"]]
     is_r2 = np.array([str(g).startswith("r2_") for g in G], dtype=bool)
 
-    y_all = [DEFAULT_CLASSES[Y[i]] for i in ann_idx]
-    m_all = _room_balanced_mult(is_r2[ann_idx])
     vis_idx = ann_idx[DVIS[ann_idx] >= dvis_thr]
     y_vis = [DEFAULT_CLASSES[Y[i]] for i in vis_idx]
     m_vis = _room_balanced_mult(is_r2[vis_idx])
+    if pose_only_no_frontal_off:
+        off_idx = DEFAULT_CLASSES.index("off_task")
+        po_idx = ann_idx[~((Y[ann_idx] == off_idx) & (YAW[ann_idx] < 25.0))]
+    else:
+        po_idx = ann_idx
+    y_po = [DEFAULT_CLASSES[Y[i]] for i in po_idx]
+    m_po = _room_balanced_mult(is_r2[po_idx])
 
     hc = [f2i[c] for c in TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES]
     fc = [f2i[c] for c in TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES]
@@ -790,7 +805,7 @@ def export_benchmax_v3_model(
 
     ch = fit_weighted_logreg_ls(X[vis_idx][:, hc], y_vis, TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES, sample_mult=m_vis, l2=l2)
     cf = fit_weighted_logreg_ls(X[vis_idx][:, fc], y_vis, TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES, sample_mult=m_vis, l2=l2)
-    cp = fit_weighted_logreg_ls(X[ann_idx][:, pc], y_all, TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES, sample_mult=m_all, l2=l2)
+    cp = fit_weighted_logreg_ls(X[po_idx][:, pc], y_po, TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES, sample_mult=m_po, l2=l2)
 
     union_feats = list(dict.fromkeys([
         *TIER2_BENCHMAX_V2_UNION_FEATURE_NAMES,
@@ -816,10 +831,11 @@ def export_benchmax_v3_model(
         metadata={
             "architecture": (
                 "Benchmax v3: 2-Room (10-Student) Multi-Depth Cascade + Off-Screen Desk pose_only Routing "
-                "(dvis<0.70->pose_only, rmBal, l2=5.0, tau=5.0, yaw<35, SymHMM)"
+                "(dvis<0.70->pose_only, stay_1s=0.35, gamma=1.00, pose_only_no_frontal_off, rmBal, l2=5.0, tau=5.0, yaw<35, SymHMM)"
             ),
             "train_samples": int(len(ann_idx)),
             "visible_desk_samples": int(len(vis_idx)),
+            "pose_only_train_samples": int(len(po_idx)),
             "gaze_backbone": "resnet50 (auto CUDA) / mobileone_s0 (CPU fallback)",
             "min_desk_crop_visibility": dvis_thr,
             "min_face_px_for_mediapipe": 40,
@@ -974,7 +990,8 @@ def main() -> int:
         TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES,
         TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
         TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
-        dvis_thr=0.70, l2=5.0, stay_1s=0.86, gamma=0.40, tau=5.0, yaw_c=35.0, room_balanced=True,
+        dvis_thr=0.70, l2=5.0, stay_1s=0.35, gamma=1.00, tau=5.0, yaw_c=35.0,
+        room_balanced=True, pose_only_no_frontal_off=True,
     )
     v3_gpu_t45 = eval_benchmax_v3_variant(
         "Benchmax v3 GPU (dvis>=0.70, l2=3, t=4.5, y=30)",
@@ -982,7 +999,8 @@ def main() -> int:
         TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES,
         TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
         TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
-        dvis_thr=0.70, l2=3.0, stay_1s=0.86, gamma=0.40, tau=4.5, yaw_c=30.0, room_balanced=True,
+        dvis_thr=0.70, l2=3.0, stay_1s=0.35, gamma=1.00, tau=4.5, yaw_c=30.0,
+        room_balanced=True, pose_only_no_frontal_off=True,
     )
     v3_cpu = eval_benchmax_v3_variant(
         "Benchmax v3 CPU Fallback (M1 Fast + pose_only, l2=5)",
@@ -990,7 +1008,8 @@ def main() -> int:
         TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
         TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
         TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
-        dvis_thr=0.70, l2=5.0, stay_1s=0.86, gamma=0.40, tau=None, room_balanced=True,
+        dvis_thr=0.70, l2=5.0, stay_1s=0.35, gamma=1.00, tau=None,
+        room_balanced=True, pose_only_no_frontal_off=True,
     )
     for vr in (v3_gpu, v3_gpu_t45, v3_cpu):
         ov = vr["overall"]; r1 = vr["room1"]; r2 = vr["room2"]
