@@ -5,12 +5,18 @@ the old hand-tuned values at the rate those were tuned at (2 fps): EMA_ALPHA
 silently changing how much smoothing a pose gets or how long a lost track
 survives — which is the bug the derivation exists to prevent.
 """
+from math import exp
+
 from app.config import Settings
 
 
 def test_derived_constants_match_the_original_2fps_tuning():
     at_2fps = Settings(ANALYSIS_FPS=2.0)
-    assert abs(at_2fps.EMA_ALPHA - 0.4) < 0.01
+    expected_alpha = 1.0 - exp(-1.0 / (at_2fps.EMA_SMOOTHING_SECONDS * 2.0))
+    assert abs(at_2fps.EMA_ALPHA - expected_alpha) < 1e-6
+    assert abs(at_2fps.EMA_ALPHA - 0.8538) < 0.01
+    # Legacy 0.98s constant still reproduces 0.40 at 2 fps
+    assert abs(Settings(ANALYSIS_FPS=2.0, EMA_SMOOTHING_SECONDS=0.98).EMA_ALPHA - 0.4) < 0.01
     assert at_2fps.TRACK_MAX_LOST_FRAMES == 15
 
 

@@ -158,7 +158,14 @@ def test_head_pose_from_upper_body_upright_desk_turn_and_low_conf():
         _make_pose(nose=(232.0, 158.0), l_eye=(198.0, 148.0), r_eye=(214.0, 148.0), ear_scores=(0.05, 0.85))
     )
     assert turned is not None
-    assert abs(turned.yaw) > 25.0
+    assert abs(turned.yaw) > 45.0
+
+    # Moderate side turn reflects calibrated 1.65x yaw scale relative to shoulder midpoint
+    mod_turn = head_pose_from_upper_body(
+        _make_pose(nose=(208.0, 158.0), l_eye=(192.0, 148.0), r_eye=(216.0, 148.0))
+    )
+    assert mod_turn is not None
+    assert 15.0 < mod_turn.yaw < 30.0
 
     assert head_pose_from_upper_body(_make_pose(nose_score=0.1)) is None
     assert head_pose_from_upper_body(_make_pose(sh_scores=(0.1, 0.9))) is None

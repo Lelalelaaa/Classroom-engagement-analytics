@@ -59,6 +59,7 @@ class AttentionConfig:
     desk_work_weight: float = 1.0
     ema_alpha: float = 0.4
     window_seconds: float = 20.0
+    feature_window_seconds: float = 1.5
     on_task_floor: float = 0.5
     gaze_blend_weight: float = 0.3
     # gaze_onnx.py documents no sign convention of its own (unlike head_pose.py,
@@ -71,6 +72,7 @@ class AttentionConfig:
     min_face_px: int = 24
     min_face_px_for_gaze: int = 80
     calibration_seconds: float = 5.0
+    enable_room_vlm_calibration: bool = True
     classifier_path: str = ""
 
     @classmethod
@@ -84,6 +86,7 @@ class AttentionConfig:
             desk_work_weight=settings.DESK_WORK_WEIGHT,
             ema_alpha=settings.EMA_ALPHA,
             window_seconds=settings.ONTASK_WINDOW_SECONDS,
+            feature_window_seconds=float(getattr(settings, "FEATURE_WINDOW_SECONDS", 1.5)),
             on_task_floor=settings.ONTASK_FLOOR,
             gaze_blend_weight=settings.GAZE_BLEND_WEIGHT,
             gaze_yaw_sign=settings.GAZE_YAW_SIGN,
@@ -91,6 +94,7 @@ class AttentionConfig:
             min_face_px=settings.MIN_FACE_PX,
             min_face_px_for_gaze=settings.MIN_FACE_PX_FOR_GAZE,
             calibration_seconds=settings.CALIBRATION_SECONDS,
+            enable_room_vlm_calibration=bool(getattr(settings, "ENABLE_ROOM_VLM_CALIBRATION", True)),
             classifier_path=getattr(settings, "ATTENTION_CLASSIFIER_PATH", "") or "",
         )
         path = getattr(settings, "ATTENTION_CONFIG_PATH", "") or ""
@@ -178,6 +182,7 @@ class AttentionEngine:
         self.config = config
         self.students: dict[int, StudentAttention] = {}
         self._calibrating_until: Optional[float] = None
+        self._reset_room_vlm_baselines()
         if classifier is None and config.classifier_path:
             from .attention_classifier import TabularAttentionClassifier
 
@@ -192,11 +197,52 @@ class AttentionEngine:
                 classifier = TabularAttentionClassifier.load(resolved_path)
         self.classifier = classifier
 
+    def _reset_room_vlm_baselines(self) -> None:
+        """Initialize or clear causal seat-balanced room VLM calibration buffers."""
+        self._room_vlm_other_flat: deque[float] = deque(maxlen=4000)
+        self._room_vlm_phone_flat: deque[float] = deque(maxlen=4000)
+        self._room_siglip_flat: deque[float] = deque(maxlen=4000)
+        self._room_vlm_other_by_seat: dict[int, deque[float]] = {}
+        self._room_vlm_phone_by_seat: dict[int, deque[float]] = {}
+        self._room_siglip_by_seat: dict[int, deque[float]] = {}
+
+    @staticmethod
+    def _record_room_vlm_sample(
+        flat_buf: deque[float],
+        by_seat_buf: dict[int, deque[float]],
+        seat_key: int,
+        val: float,
+    ) -> None:
+        fval = float(val)
+        flat_buf.append(fval)
+        by_seat_buf.setdefault(seat_key, deque(maxlen=1000)).append(fval)
+
+    @staticmethod
+    def _room_vlm_baseline(
+        flat_buf: deque[float],
+        by_seat_buf: dict[int, deque[float]],
+    ) -> Optional[float]:
+        """Compute seat-balanced resting-desk VLM median baseline when enough samples exist."""
+        meds = [float(statistics.median(v)) for v in by_seat_buf.values() if len(v) >= 2]
+        if len(meds) >= 2:
+            return float(statistics.median(meds))
+        if len(flat_buf) >= 5:
+            return float(statistics.median(flat_buf))
+        return None
+
+    def center_secondary_vlm_logit(self, score: Optional[float]) -> Optional[float]:
+        """Center secondary SigLIP desk logit using the room's upright resting-desk baseline."""
+        if score is None or not self.config.enable_room_vlm_calibration:
+            return score
+        base = self._room_vlm_baseline(self._room_siglip_flat, self._room_siglip_by_seat)
+        return float(score) - base if base is not None else float(score)
+
     # ── Calibration ──────────────────────────────────────────────────────────
 
     def start_calibration(self, now: float) -> None:
         """Begin the "everyone look at the board" window."""
         self._calibrating_until = now + self.config.calibration_seconds
+        self._reset_room_vlm_baselines()
         for student in self.students.values():
             student._calibration.clear()
             student._geom_calibration.clear()
@@ -436,6 +482,7 @@ class AttentionEngine:
         desk_context_logit: Optional[float] = None,
         secondary_desk_context_logit: Optional[float] = None,
         desk_context_axes: Optional[dict[str, float]] = None,
+        seat_id: Optional[int] = None,
     ) -> StudentAttention:
         """Fold one frame's measurement for one student into their state."""
         if self.classifier is not None:
@@ -452,6 +499,7 @@ class AttentionEngine:
                 desk_context_logit=desk_context_logit,
                 secondary_desk_context_logit=secondary_desk_context_logit,
                 desk_context_axes=desk_context_axes,
+                seat_id=seat_id,
             )
             if features is None:
                 student.state = AttentionState.UNKNOWN
@@ -512,6 +560,7 @@ class AttentionEngine:
         desk_context_logit: Optional[float] = None,
         secondary_desk_context_logit: Optional[float] = None,
         desk_context_axes: Optional[dict[str, float]] = None,
+        seat_id: Optional[int] = None,
     ) -> tuple[StudentAttention, Optional[dict[str, float]]]:
         """
         Update per-student EMA/calibration/temporal state and return a relative
@@ -571,7 +620,7 @@ class AttentionEngine:
             dev_nose_x = 0.0
             dev_nose_y = 0.0
 
-        cutoff = now - 3.0
+        cutoff = now - float(self.config.feature_window_seconds)
         while student._pose_window and student._pose_window[0][0] < cutoff:
             student._pose_window.popleft()
 
@@ -621,6 +670,38 @@ class AttentionEngine:
         student._gaze_window.append((now, gaze_dev_pitch))
         gaze_pitch_mean_3s = float(statistics.mean(v for _, v in student._gaze_window))
 
+        desk_clipped = bool(extra_features and float(extra_features.get("_desk_clipped", 0.0)) > 0.5)
+        if (
+            self.config.enable_room_vlm_calibration
+            and not self.is_calibrating
+            and not desk_clipped
+            and abs(dev_yaw) < 12.0
+            and dev_pitch < 8.0
+        ):
+            skey = track_id if seat_id is None else int(seat_id)
+            if desk_context_axes is not None:
+                if "desk_minus_other" in desk_context_axes:
+                    self._record_room_vlm_sample(
+                        self._room_vlm_other_flat,
+                        self._room_vlm_other_by_seat,
+                        skey,
+                        desk_context_axes["desk_minus_other"],
+                    )
+                if "desk_minus_phone" in desk_context_axes:
+                    self._record_room_vlm_sample(
+                        self._room_vlm_phone_flat,
+                        self._room_vlm_phone_by_seat,
+                        skey,
+                        desk_context_axes["desk_minus_phone"],
+                    )
+            if secondary_desk_context_logit is not None:
+                self._record_room_vlm_sample(
+                    self._room_siglip_flat,
+                    self._room_siglip_by_seat,
+                    skey,
+                    secondary_desk_context_logit,
+                )
+
         cg = self.is_clear_on_task_for_carbon_gate(track_id)
         vlm_off_val = 0.0 if (cg or student.ema_desk_context is None) else float(student.ema_desk_context)
         if cg:
@@ -630,12 +711,26 @@ class AttentionEngine:
             axes_d = student.ema_desk_context_axes
             if axes_d and "desk_minus_phone" in axes_d:
                 vlm_phone_val = float(axes_d["desk_minus_phone"])
+                if self.config.enable_room_vlm_calibration:
+                    b_ph = self._room_vlm_baseline(self._room_vlm_phone_flat, self._room_vlm_phone_by_seat)
+                    if b_ph is not None:
+                        vlm_phone_val -= b_ph
             else:
                 vlm_phone_val = vlm_off_val
             if axes_d and "desk_minus_other" in axes_d:
                 vlm_other_val = float(axes_d["desk_minus_other"])
+                if self.config.enable_room_vlm_calibration:
+                    b_ot = self._room_vlm_baseline(self._room_vlm_other_flat, self._room_vlm_other_by_seat)
+                    if b_ot is not None:
+                        vlm_other_val -= b_ot
             else:
                 vlm_other_val = vlm_off_val
+
+        siglip_val = (
+            0.0
+            if (student.ema_secondary_desk_context is None or cg)
+            else float(self.center_secondary_vlm_logit(student.ema_secondary_desk_context))
+        )
 
         feats: dict[str, float] = {
             "abs_dev_yaw":           abs(dev_yaw),
@@ -658,11 +753,7 @@ class AttentionEngine:
             "vlm_desk_minus_off":    vlm_off_val,
             "vlm_desk_minus_phone":  vlm_phone_val,
             "vlm_desk_minus_other":  vlm_other_val,
-            "siglip_desk_minus_off": (
-                0.0
-                if (student.ema_secondary_desk_context is None or cg)
-                else float(student.ema_secondary_desk_context)
-            ),
+            "siglip_desk_minus_off": siglip_val,
         }
         if extra_features:
             feats.update(extra_features)

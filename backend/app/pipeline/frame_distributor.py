@@ -315,19 +315,24 @@ class FrameDistributor:
         ])
 
         stab_boxes: list[tuple[int, int, int, int]] = []
+        seat_ids: list[Optional[int]] = []
         for (track_id, det), res in zip(tracked, results):
             stab_boxes.append(self._stabilize_box(track_id, det))
             x_norm = (det.x + det.w / 2.0) / max(1, w)
             y_norm = (det.y + det.h / 2.0) / max(1, h)
+            seat_idx: Optional[int] = None
             if self.engine.is_calibrating:
                 self._cal_track_xy.setdefault(track_id, []).append((x_norm, y_norm))
             elif self._seat_refs:
-                existing = self.engine.students.get(track_id)
-                if existing is None or not existing.is_calibrated:
-                    sx, sy, rp, rnx, rny, rgp = min(
-                        self._seat_refs, key=lambda sr: math.hypot(x_norm - sr[0], y_norm - sr[1])
-                    )
-                    if math.hypot(x_norm - sx, y_norm - sy) <= 0.12:
+                near_idx = min(
+                    range(len(self._seat_refs)),
+                    key=lambda si: math.hypot(x_norm - self._seat_refs[si][0], y_norm - self._seat_refs[si][1]),
+                )
+                sx, sy, rp, rnx, rny, rgp = self._seat_refs[near_idx]
+                if math.hypot(x_norm - sx, y_norm - sy) <= 0.12:
+                    seat_idx = near_idx
+                    existing = self.engine.students.get(track_id)
+                    if existing is None or not existing.is_calibrated:
                         st = self.engine.students.setdefault(
                             track_id, StudentAttention(track_id=track_id)
                         )
@@ -335,6 +340,7 @@ class FrameDistributor:
                         st.ref_nose_x = rnx
                         st.ref_nose_y = rny
                         st.ref_gaze_pitch = rgp
+            seat_ids.append(seat_idx)
 
         min_vis = float(getattr(settings, "MIN_DESK_CROP_VISIBILITY", 0.70))
         desk_clipped_flags = [
@@ -377,7 +383,8 @@ class FrameDistributor:
                             esc_indices = []
                             for i in target_indices:
                                 sig_sc = sec_desk_scores[i]
-                                if sig_sc is None or not (0.0 < abs(sig_sc) < cascade_tau):
+                                sig_eval = self.engine.center_secondary_vlm_logit(sig_sc)
+                                if sig_eval is None or not (0.0 < abs(sig_eval) < cascade_tau):
                                     continue
                                 if cascade_max_yaw is not None:
                                     yaw_i = self.engine.preview_abs_dev_yaw(
@@ -426,8 +433,8 @@ class FrameDistributor:
                     )
 
         observations: list[FaceObservation] = []
-        for (track_id, det), res, desk_logit, d_axes, sec_desk_logit, f_fast, d_clipped in zip(
-            tracked, results, desk_scores, desk_axes, sec_desk_scores, force_fast_flags, desk_clipped_flags
+        for (track_id, det), res, desk_logit, d_axes, sec_desk_logit, f_fast, d_clipped, s_id in zip(
+            tracked, results, desk_scores, desk_axes, sec_desk_scores, force_fast_flags, desk_clipped_flags, seat_ids
         ):
             pose, gaze = res[0], res[1]
             events = res[2] if len(res) > 2 else None
@@ -455,6 +462,7 @@ class FrameDistributor:
                 desk_context_logit=desk_logit,
                 secondary_desk_context_logit=sec_desk_logit,
                 desk_context_axes=d_axes,
+                seat_id=s_id,
             )
 
             yaw_dev, pitch_dev = self._deviation(student, pose)

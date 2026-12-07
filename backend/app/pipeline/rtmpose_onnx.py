@@ -224,7 +224,8 @@ def head_pose_from_upper_body(
         nose_eye_dx = 0.0
 
     nose_dy = float((xy[KP_NOSE, 1] - sh_mid[1]) / sh_w)
-    yaw_deg = float(np.clip(45.0 * nose_eye_dx + 35.0 * nose_dx + 20.0 * ear_asym, -90.0, 90.0))
+    # Yaw coefficients calibrated against 2,763 paired MediaPipe frames (r=0.936, std ratio=1.659).
+    yaw_deg = float(np.clip(74.25 * nose_eye_dx + 57.75 * nose_dx + 33.0 * ear_asym, -90.0, 90.0))
     pitch_deg = float(np.clip(90.0 * (nose_dy + 0.52), -60.0, 75.0))
     return HeadPose(yaw=yaw_deg, pitch=pitch_deg, roll=0.0)
 

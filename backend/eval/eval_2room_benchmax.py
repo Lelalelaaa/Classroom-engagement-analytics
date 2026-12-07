@@ -768,6 +768,234 @@ def eval_benchmax_v3_variant(
     }
 
 
+def build_benchmax_v4_streams(
+    r1_by_clip: dict,
+    r1_gp: dict,
+    r1_sig224: dict,
+    r1_so_axes: dict,
+    r2_cache: dict,
+    b_idx: int = 1,
+    min_face_px_for_gaze: int = 40,
+    rtm_under_px: int = 40,
+    rtm_yaw_mult: float = 1.65,
+    dvis_thr: float = 0.70,
+) -> list[tuple[bool, tt2.FeatureRow]]:
+    """
+    Build combined Room 1 + Room 2 continuous 2-FPS Benchmax v4 feature streams
+    through AttentionEngine with causal seat-balanced room VLM calibration,
+    responsive EMA (EMA_SMOOTHING_SECONDS=0.26) & window (1.5s), and calibrated
+    1.65x RTMPose yaw scaling on <40 px / fallback frames.
+    """
+    ema_alpha = 1.0 - math.exp(-1.0 / (float(settings.EMA_SMOOTHING_SECONDS) * 2.0))
+    dummy_c8 = TabularAttentionClassifier(
+        "logreg", list(DEFAULT_CLASSES), list(TIER2_COMPACT8_GAZE_VLM_FEATURE_NAMES),
+        np.zeros(8), np.ones(8), {"W": np.zeros((8, 3)), "b": np.zeros(3)},
+    )
+    base_cfg = replace(
+        AttentionConfig.from_settings(settings),
+        ema_alpha=ema_alpha,
+        feature_window_seconds=float(settings.FEATURE_WINDOW_SECONDS),
+        enable_room_vlm_calibration=True,
+        min_face_px=24,
+        min_face_px_for_gaze=min_face_px_for_gaze,
+        classifier_path="",
+    )
+    out: list[tuple[bool, tt2.FeatureRow]] = []
+
+    def _scaled_rtm_pose(rp_raw: Optional[tuple[float, float, float]], used_rtm: bool) -> Optional[HeadPose]:
+        if rp_raw is None:
+            return None
+        if used_rtm:
+            return HeadPose(
+                float(np.clip(rp_raw[0] * rtm_yaw_mult, -90.0, 90.0)),
+                float(rp_raw[1]),
+                float(rp_raw[2]),
+            )
+        return HeadPose(*rp_raw)
+
+    # ── Room 1 (one continuous classroom session across IMG_6585/6586/6587) ────
+    r1_shared_refs: list[tuple[float, HeadPose, Optional[float], Optional[float], Optional[float]]] = []
+    r1_room_state: Optional[tuple] = None
+    for clip_idx, (clip_id, (obs_list, cal_sec)) in enumerate(r1_by_clip.items()):
+        group_map = tt2._assign_clip_groups(obs_list, shared_students=True)
+        tv: dict[int, Counter] = {}
+        gx: dict[str, list[float]] = {}
+        for idx, o in enumerate(obs_list):
+            if idx in group_map:
+                g = group_map[idx]
+                gx.setdefault(g, []).append(o.x_center)
+                if o.track_id is not None:
+                    tv.setdefault(o.track_id, Counter())[g] += 1
+        t2g = {tid: c.most_common(1)[0][0] for tid, c in tv.items()}
+        gxm = {g: statistics.median(xs) for g, xs in gx.items()}
+
+        engine = AttentionEngine(replace(base_cfg, calibration_seconds=float(cal_sec)), classifier=dummy_c8)
+        if r1_room_state is not None:
+            (
+                engine._room_vlm_other_flat,
+                engine._room_vlm_phone_flat,
+                engine._room_siglip_flat,
+                engine._room_vlm_other_by_seat,
+                engine._room_vlm_phone_by_seat,
+                engine._room_siglip_by_seat,
+            ) = r1_room_state
+        first_t = obs_list[0].t if obs_list else 0.0
+        cal_xs: dict[int, list[float]] = {}
+        cal_end = (first_t + float(cal_sec)) if clip_idx == 0 else None
+        if clip_idx == 0:
+            engine.start_calibration(first_t)
+
+        for idx, obs in enumerate(obs_list):
+            if not obs.detected or obs.track_id is None:
+                continue
+            tid = obs.track_id
+            if cal_end is not None and obs.t >= cal_end:
+                engine.finish_calibration()
+                cal_end = None
+                if clip_idx == 0:
+                    for c_tid, st in engine.students.items():
+                        if st.is_calibrated and st.reference is not None and cal_xs.get(c_tid):
+                            r1_shared_refs.append((
+                                statistics.median(cal_xs[c_tid]),
+                                st.reference, st.ref_nose_x, st.ref_nose_y, st.ref_gaze_pitch,
+                            ))
+            seat_idx: Optional[int] = None
+            if cal_end is None and r1_shared_refs:
+                seat_idx = min(range(len(r1_shared_refs)), key=lambda si: abs(obs.x_center - r1_shared_refs[si][0]))
+                ex = engine.students.get(tid)
+                if ex is None or not ex.is_calibrated:
+                    _, rp, rnx, rny, rgp = r1_shared_refs[seat_idx]
+                    st = engine.students.setdefault(tid, StudentAttention(track_id=tid))
+                    st.reference, st.ref_nose_x, st.ref_nose_y, st.ref_gaze_pitch = rp, rnx, rny, rgp
+
+            used_rtm = obs.mp_pose is None and obs.rtm_pose is not None
+            pose = _scaled_rtm_pose(obs.mp_pose if obs.mp_pose is not None else obs.rtm_pose, used_rtm)
+            gpair = r1_gp.get((clip_id, obs.frame_idx, tid))
+            use_g = None if gpair is None else gpair[b_idx]
+            ax = None if cal_end is not None else r1_so_axes.get((clip_id, obs.frame_idx, tid))
+            so_sc = None if ax is None else float(ax["desk_minus_off"])
+            s2_sc = None if cal_end is not None else r1_sig224.get((clip_id, obs.frame_idx, tid))
+
+            _, feats = engine.extract_features(
+                tid, obs.t, pose, use_g, obs.face_px, obs.yunet_geom,
+                desk_context_logit=so_sc,
+                secondary_desk_context_logit=s2_sc,
+                desk_context_axes=ax,
+                seat_id=seat_idx,
+            )
+            if cal_end is not None:
+                cal_xs.setdefault(tid, []).append(obs.x_center)
+                continue
+            if feats is None:
+                continue
+
+            feats["siglip224_desk_minus_off"] = float(feats["siglip_desk_minus_off"])
+            feats["desk_vis"] = 1.0
+            gid = group_map.get(idx) or t2g.get(tid) or min(gxm, key=lambda g: abs(obs.x_center - gxm[g]))
+            gid = gid if str(gid).startswith("r1_") else f"r1_{gid}"
+            is_ann = obs.truth in LABEL_TO_STATE
+            lbl = LABEL_TO_STATE[obs.truth] if is_ann else "on_task"
+            out.append((is_ann, tt2.FeatureRow(gid, lbl, obs.face_px, obs.row, True, feats, tid, obs.t, clip_id)))
+
+        r1_room_state = (
+            engine._room_vlm_other_flat,
+            engine._room_vlm_phone_flat,
+            engine._room_siglip_flat,
+            engine._room_vlm_other_by_seat,
+            engine._room_vlm_phone_by_seat,
+            engine._room_siglip_by_seat,
+        )
+
+    # ── Room 2 (IMG_1821.MOV — completely fresh room session engine) ──────────
+    r2_obs: list[RawObs] = r2_cache["obs_list"]
+    y_by_key: dict[tuple[int, int], float] = r2_cache["y_by_key"]
+    gp_2fps = r2_cache["gp_2fps"]
+    sig224_2fps = r2_cache["sig224_2fps"]
+    so_axes_2fps = r2_cache["so400m_axes_2fps"]
+    cal_sec = float(r2_cache["cal_sec"])
+
+    engine = AttentionEngine(replace(base_cfg, calibration_seconds=cal_sec), classifier=dummy_c8)
+    first_t = r2_obs[0].t if r2_obs else 0.0
+    cal_xy: dict[int, list[tuple[float, float]]] = {}
+    seat_refs: list[tuple[float, float, HeadPose, Optional[float], Optional[float], Optional[float]]] = []
+    cal_end = first_t + cal_sec
+    engine.start_calibration(first_t)
+
+    for obs in r2_obs:
+        if not obs.detected or obs.track_id is None:
+            continue
+        tid = obs.track_id
+        yc = y_by_key.get((obs.frame_idx, tid), 0.5)
+        if cal_end is not None and obs.t >= cal_end:
+            engine.finish_calibration()
+            cal_end = None
+            for c_tid, st in engine.students.items():
+                pts = cal_xy.get(c_tid)
+                if st.is_calibrated and st.reference is not None and pts:
+                    seat_refs.append((
+                        statistics.median(p[0] for p in pts),
+                        statistics.median(p[1] for p in pts),
+                        st.reference, st.ref_nose_x, st.ref_nose_y, st.ref_gaze_pitch,
+                    ))
+        seat_idx = None
+        if cal_end is None and seat_refs:
+            near_idx = min(range(len(seat_refs)), key=lambda si: math.hypot(obs.x_center - seat_refs[si][0], yc - seat_refs[si][1]))
+            sx, sy, rp, rnx, rny, rgp = seat_refs[near_idx]
+            if math.hypot(obs.x_center - sx, yc - sy) <= 0.12:
+                seat_idx = near_idx
+                ex = engine.students.get(tid)
+                if ex is None or not ex.is_calibrated:
+                    st = engine.students.setdefault(tid, StudentAttention(track_id=tid))
+                    st.reference, st.ref_nose_x, st.ref_nose_y, st.ref_gaze_pitch = rp, rnx, rny, rgp
+
+        used_rtm = False
+        if obs.face_px < rtm_under_px and obs.rtm_pose is not None:
+            rp_raw = obs.rtm_pose
+            used_rtm = True
+        elif obs.mp_pose is not None:
+            rp_raw = obs.mp_pose
+        elif obs.rtm_pose is not None:
+            rp_raw = obs.rtm_pose
+            used_rtm = True
+        else:
+            rp_raw = None
+        pose = _scaled_rtm_pose(rp_raw, used_rtm)
+        gpair = gp_2fps.get((obs.clip_id, obs.frame_idx, tid))
+        use_g = None if gpair is None else gpair[b_idx]
+        ax = None if cal_end is not None else so_axes_2fps.get((obs.clip_id, obs.frame_idx, tid))
+        so_sc = None if ax is None else float(ax["desk_minus_off"])
+        s2_sc = None if cal_end is not None else sig224_2fps.get((obs.clip_id, obs.frame_idx, tid))
+
+        fy_px = int(round(yc * 1080.0 - 0.5 * obs.face_px))
+        dvis = desk_crop_visibility((1080, 1920), (0, fy_px, obs.face_px, obs.face_px))
+        extra = {"_desk_clipped": 1.0} if dvis < dvis_thr else None
+
+        _, feats = engine.extract_features(
+            tid, obs.t, pose, use_g, obs.face_px, obs.yunet_geom,
+            extra_features=extra,
+            desk_context_logit=so_sc,
+            secondary_desk_context_logit=s2_sc,
+            desk_context_axes=ax,
+            seat_id=seat_idx,
+        )
+        if cal_end is not None:
+            cal_xy.setdefault(tid, []).append((obs.x_center, yc))
+            continue
+        if feats is None:
+            continue
+
+        feats["siglip224_desk_minus_off"] = float(feats["siglip_desk_minus_off"])
+        feats["desk_vis"] = dvis
+        gid = obs.student_id or min(
+            r2_cache["seat_anchors"],
+            key=lambda sa: math.hypot(obs.x_center - sa[1], yc - sa[2]),
+        )[0]
+        is_ann = obs.truth in LABEL_TO_STATE
+        lbl = LABEL_TO_STATE[obs.truth] if is_ann else "on_task"
+        out.append((is_ann, tt2.FeatureRow(gid, lbl, obs.face_px, obs.row, True, feats, tid, obs.t, obs.clip_id)))
+    return out
+
+
 def export_benchmax_v3_model(
     pk_r50_g40: dict,
     out_path: str,
@@ -780,6 +1008,7 @@ def export_benchmax_v3_model(
     stay_1s: float = 0.35,
     gamma: float = 1.00,
     pose_only_no_frontal_off: bool = True,
+    version_tag: str = "Benchmax v4",
 ) -> TabularAttentionClassifier:
     ann_idx = np.array(pk_r50_g40["ann_idx"], dtype=np.int64)
     f2i = pk_r50_g40["f2i"]
@@ -830,8 +1059,9 @@ def export_benchmax_v3_model(
         submodels={"heavy": ch, "fast": cf, "pose_only": cp},
         metadata={
             "architecture": (
-                "Benchmax v3: 2-Room (10-Student) Multi-Depth Cascade + Off-Screen Desk pose_only Routing "
-                "(dvis<0.70->pose_only, stay_1s=0.35, gamma=1.00, pose_only_no_frontal_off, rmBal, l2=5.0, tau=5.0, yaw<35, SymHMM)"
+                f"{version_tag}: 2-Room (10-Student) Room-Calibrated Multi-Depth Cascade + Off-Screen Desk pose_only Routing "
+                f"(room_vlm_cal=True, ema_s={settings.EMA_SMOOTHING_SECONDS}, win_s={settings.FEATURE_WINDOW_SECONDS}, "
+                f"rtm_yaw=1.65x, dvis<0.70->pose_only, stay_1s={stay_1s}, gamma={gamma}, rmBal, l2={l2}, tau={tau}, yaw<{yaw_c})"
             ),
             "train_samples": int(len(ann_idx)),
             "visible_desk_samples": int(len(vis_idx)),
@@ -840,6 +1070,10 @@ def export_benchmax_v3_model(
             "min_desk_crop_visibility": dvis_thr,
             "min_face_px_for_mediapipe": 40,
             "scrfd_score_threshold": 0.40,
+            "ema_smoothing_seconds": float(settings.EMA_SMOOTHING_SECONDS),
+            "feature_window_seconds": float(settings.FEATURE_WINDOW_SECONDS),
+            "enable_room_vlm_calibration": True,
+            "rtmpose_yaw_scale_calibrated": True,
             "loso_10student_gpu_r50": {
                 "accuracy": ov_gpu["accuracy_all"],
                 "macro_f1": ov_gpu["macro_f1_all"],
@@ -1023,6 +1257,41 @@ def main() -> int:
             flush=True,
         )
 
+    print("\n================ SECTION D: BENCHMAX V4 (ROOM VLM CAL + 1.5s WIN + 1.65x RTM YAW) ================", flush=True)
+    v4_gpu_stream = build_benchmax_v4_streams(r1_by_clip, r1_gp, r1_sig224, r1_so_axes, r2_cache, b_idx=1)
+    v4_cpu_stream = build_benchmax_v4_streams(r1_by_clip, r1_gp, r1_sig224, r1_so_axes, r2_cache, b_idx=0)
+    pk_v4_gpu = eb2._make_pack(v4_gpu_stream)
+    pk_v4_cpu = eb2._make_pack(v4_cpu_stream)
+    v4_gpu = eval_benchmax_v3_variant(
+        "Benchmax v4 GPU (RoomCal + 1.5s + 1.65x RTM yaw)",
+        pk_v4_gpu,
+        TIER2_BENCHMAX_V2_HEAVY_FEATURE_NAMES,
+        TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
+        TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
+        dvis_thr=0.70, l2=5.0, stay_1s=0.35, gamma=1.00, tau=5.0, yaw_c=35.0,
+        room_balanced=True, pose_only_no_frontal_off=True,
+    )
+    v4_cpu = eval_benchmax_v3_variant(
+        "Benchmax v4 CPU Fallback (M1 Fast + pose_only)",
+        pk_v4_cpu,
+        TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
+        TIER2_BENCHMAX_V2_FAST_FEATURE_NAMES,
+        TIER2_BENCHMAX_V3_POSE_ONLY_FEATURE_NAMES,
+        dvis_thr=0.70, l2=5.0, stay_1s=0.35, gamma=1.00, tau=None,
+        room_balanced=True, pose_only_no_frontal_off=True,
+    )
+    for vr in (v4_gpu, v4_cpu):
+        ov = vr["overall"]; r1 = vr["room1"]; r2 = vr["room2"]
+        lr12 = vr["loro"]["R1_to_R2"]; lr21 = vr["loro"]["R2_to_R1"]
+        print(
+            f"  {vr['name']:52s} | All={ov['accuracy_all']:.4f}/{ov['macro_f1_all']:.4f} MCC={ov['mcc']:.4f} "
+            f"LL={ov['log_loss']:.4f} ECE={ov['ece']:.4f} mROC={ov['macro_roc_auc']:.4f} | "
+            f"R1={r1['acc']:.3f} R2={r2['acc']:.3f}/{r2['mac_f1']:.3f} "
+            f"(s2={vr['r2_s2']['acc']:.3f} s3={vr['r2_s3']['acc']:.3f}) | "
+            f"LORO({lr12['acc']:.3f},{lr21['acc']:.3f})",
+            flush=True,
+        )
+
     out_payload = {
         "zero_shot_room1_to_room2": {
             "gpu_r50_g40": zs_r50_g40,
@@ -1037,6 +1306,10 @@ def main() -> int:
             "gpu_t45_l3": v3_gpu_t45,
             "cpu_m1_l5": v3_cpu,
         },
+        "benchmax_v4": {
+            "gpu_t5_l5": v4_gpu,
+            "cpu_m1_l5": v4_cpu,
+        },
     }
     os.makedirs(os.path.dirname(args.out_report) or ".", exist_ok=True)
     with open(args.out_report, "w", encoding="utf-8") as fh:
@@ -1044,8 +1317,8 @@ def main() -> int:
     print(f"\n[benchmax_2room] Full report saved -> {args.out_report}", flush=True)
 
     if args.export_model:
-        export_benchmax_v3_model(pk_r50_g40, args.export_model, v3_gpu, v3_cpu)
-        print(f"[benchmax_2room] Exported Benchmax v3 checkpoint -> {args.export_model}", flush=True)
+        export_benchmax_v3_model(pk_v4_gpu, args.export_model, v4_gpu, v4_cpu, version_tag="Benchmax v4")
+        print(f"[benchmax_2room] Exported Benchmax v4 checkpoint -> {args.export_model}", flush=True)
     return 0
 
 

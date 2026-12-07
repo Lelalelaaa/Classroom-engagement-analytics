@@ -670,12 +670,84 @@ def test_cascade_pose_only_head_and_benchmax_v3_checkpoint(tmp_path):
     p2 = reloaded.predict_proba(clipped)
     assert p1 == pytest.approx(p2, abs=1e-9)
 
-    # Also verify shipped Benchmax v3 checkpoint loads and scores all 3 heads cleanly
-    v3_path = Path(__file__).resolve().parents[1] / "eval" / "configs" / "tier2_benchmax_v3_2room_cascade_hmm.json"
-    v3 = TabularAttentionClassifier.load(v3_path)
-    assert set(v3.submodels) == {"heavy", "fast", "pose_only"}
-    assert sum(v3.predict_proba({"dev_pitch": 20.0, "pitch_mean_3s": 20.0, "_desk_clipped": 1.0}).values()) == pytest.approx(1.0)
-    assert sum(v3.predict_proba({"dev_pitch": 20.0, "siglip_desk_minus_off": -1.0, "vlm_desk_minus_phone": -3.0}).values()) == pytest.approx(1.0)
-    assert sum(v3.predict_proba({"dev_pitch": 20.0, "siglip_desk_minus_off": 1.5, "_force_fast": 1.0}).values()) == pytest.approx(1.0)
+    # Also verify shipped Benchmax v3 and v4 checkpoints load and score all 3 heads cleanly
+    for fname in (
+        "tier2_benchmax_v3_2room_cascade_hmm.json",
+        "tier2_benchmax_v4_roomcal_cascade_hmm.json",
+    ):
+        ckpt_path = Path(__file__).resolve().parents[1] / "eval" / "configs" / fname
+        ckpt = TabularAttentionClassifier.load(ckpt_path)
+        assert set(ckpt.submodels) == {"heavy", "fast", "pose_only"}
+        assert sum(ckpt.predict_proba({"dev_pitch": 20.0, "pitch_mean_3s": 20.0, "_desk_clipped": 1.0}).values()) == pytest.approx(1.0)
+        assert sum(ckpt.predict_proba({"dev_pitch": 20.0, "siglip_desk_minus_off": -1.0, "vlm_desk_minus_phone": -3.0}).values()) == pytest.approx(1.0)
+        assert sum(ckpt.predict_proba({"dev_pitch": 20.0, "siglip_desk_minus_off": 1.5, "_force_fast": 1.0}).values()) == pytest.approx(1.0)
+
+
+def test_room_vlm_baseline_calibration_centers_cross_room_shift_and_resets():
+    def _run_room(offset: float):
+        cfg = AttentionConfig(
+            ema_alpha=1.0,
+            calibration_seconds=2.0,
+            feature_window_seconds=1.5,
+            min_face_px=24,
+            min_face_px_for_gaze=40,
+            enable_room_vlm_calibration=True,
+            gaze_pitch_sign=1.0,
+        )
+        engine = AttentionEngine(cfg)
+        engine.start_calibration(0.0)
+        for t in (0.0, 0.5, 1.0):
+            for sid in (1, 2):
+                engine.extract_features(sid, t, HeadPose(0.0, 0.0, 0.0), gaze=(0.0, 0.0), face_px=80, seat_id=sid)
+        engine.finish_calibration()
+
+        # Upright visible-desk samples establish seat-balanced resting baseline (dev_yaw=2, dev_pitch=2 -> clear on_task;
+        # use dev_yaw=11, dev_pitch=2 so carbon gate stays off while still inside upright baseline band |yaw|<12, pitch<8)
+        for t in (2.5, 3.0):
+            for sid in (1, 2):
+                _, up_f = engine.extract_features(
+                    sid, t, HeadPose(11.0, 2.0, 0.0), gaze=(0.0, 2.0), face_px=80,
+                    secondary_desk_context_logit=offset,
+                    desk_context_axes={"desk_minus_off": offset, "desk_minus_phone": offset, "desk_minus_other": offset},
+                    seat_id=sid,
+                )
+
+        # Clipped off-frame desk (_desk_clipped=1.0) must NOT pollute the room baseline
+        engine.extract_features(
+            3, 3.2, HeadPose(0.0, 0.0, 0.0), gaze=(0.0, 0.0), face_px=120,
+            extra_features={"_desk_clipped": 1.0},
+            secondary_desk_context_logit=offset + 50.0,
+            desk_context_axes={"desk_minus_off": offset + 50.0, "desk_minus_phone": offset + 50.0, "desk_minus_other": offset + 50.0},
+            seat_id=3,
+        )
+
+        # Desk-work frame (+4.0 above resting baseline) should center identically regardless of room offset
+        _, desk_f = engine.extract_features(
+            1, 4.5, HeadPose(0.0, 22.0, 0.0), gaze=(0.0, 22.0), face_px=80,
+            secondary_desk_context_logit=offset + 4.0,
+            desk_context_axes={"desk_minus_off": offset + 4.0, "desk_minus_phone": offset + 4.0, "desk_minus_other": offset + 4.0},
+            seat_id=1,
+        )
+        return engine, up_f, desk_f
+
+    eng_bright, up_bright, desk_bright = _run_room(+3.0)
+    eng_dark, up_dark, desk_dark = _run_room(-1.0)
+
+    assert up_bright["vlm_desk_minus_other"] == pytest.approx(0.0, abs=1e-6)
+    assert up_dark["vlm_desk_minus_other"] == pytest.approx(0.0, abs=1e-6)
+    assert up_bright["siglip_desk_minus_off"] == pytest.approx(0.0, abs=1e-6)
+    assert desk_bright["vlm_desk_minus_other"] == pytest.approx(4.0, abs=1e-6)
+    assert desk_dark["vlm_desk_minus_other"] == pytest.approx(4.0, abs=1e-6)
+    assert desk_bright["vlm_desk_minus_phone"] == pytest.approx(4.0, abs=1e-6)
+    assert desk_dark["siglip_desk_minus_off"] == pytest.approx(4.0, abs=1e-6)
+    assert eng_bright.center_secondary_vlm_logit(3.0 + 1.5) == pytest.approx(1.5, abs=1e-6)
+
+    # Window=1.5s at t=4.5 evicts samples from t<=2.99s -> pitch_mean_3s reflects only t=3.0 (2.0) and t=4.5 (22.0) => 12.0
+    assert desk_bright["pitch_mean_3s"] == pytest.approx(12.0, abs=1e-6)
+
+    # start_calibration clears room VLM baselines
+    eng_bright.start_calibration(10.0)
+    assert eng_bright.center_secondary_vlm_logit(4.5) == pytest.approx(4.5, abs=1e-6)
+
 
 

@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     SECONDARY_DESK_CONTEXT_PROMPTS_PATH:   str   = "eval/configs/siglip_b16_desk_prompts.json"
     DESK_CONTEXT_REFRESH_BUDGET:           int   = 4
     MIN_DESK_CROP_VISIBILITY:              float = 0.70     # skip VLM & route to pose_only when front-row desk extends off-frame
+    ENABLE_ROOM_VLM_CALIBRATION:           bool  = True     # causal seat-balanced baseline centering across classrooms
     GAZE_CROP_MARGIN:      float = 0.28     # TODO: assumed — model trained on margined crops
     GAZE_BLEND_WEIGHT:     float = 0.3      # TODO: assumed — fit blend on the annotated set
     GAZE_YAW_SIGN:         float = -1.0     # verified on reel.mp4: raw yaw correlated r=-0.74 with MediaPipe
@@ -100,12 +101,13 @@ class Settings(BaseSettings):
     # per-frame EMA_ALPHA below is derived from it and ANALYSIS_FPS, so
     # changing the frame rate does not silently change how much smoothing a
     # student's pose gets.
-    EMA_SMOOTHING_SECONDS:   float = 0.98   # TODO: assumed — sweep (exactly the old EMA_ALPHA 0.4 at 2 fps)
+    EMA_SMOOTHING_SECONDS:   float = 0.26   # verified 2-room Benchmax v4 sweep: 0.854 at 2 fps, 0.537 at 5 fps
+    FEATURE_WINDOW_SECONDS:  float = 1.5    # rolling pose/gaze summary window for Benchmax v4 features
     ONTASK_WINDOW_SECONDS:   float = 20.0   # TODO: assumed — sweep
     ONTASK_FLOOR:            float = 0.5    # TODO: assumed — "below floor" = struggling
     CALIBRATION_SECONDS:     float = 5.0    # TODO: assumed — 5s of "look at the board"
     ATTENTION_CONFIG_PATH:   str   = ""     # YAML from eval/sweep.py or tune_from_feedback.py; empty = defaults above
-    ATTENTION_CLASSIFIER_PATH: str = "eval/configs/tier2_benchmax_v3_2room_cascade_hmm.json"  # JSON from eval; empty = rule-based Tier 1
+    ATTENTION_CLASSIFIER_PATH: str = "eval/configs/tier2_benchmax_v4_roomcal_cascade_hmm.json"  # JSON from eval; empty = rule-based Tier 1
 
     # ── Tracking ─────────────────────────────────────────────────────────────
     TRACK_IOU_THRESHOLD:     float = 0.3    # TODO: assumed — seated students move little
