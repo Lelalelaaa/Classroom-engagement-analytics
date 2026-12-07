@@ -27,6 +27,23 @@ export interface LiveMetrics {
   timestamp?:        number;
 }
 
+// ── Demo reel (recorded footage + the pipeline output it produced) ──────────
+// Written by backend/eval/render_demo.py into frontend/public/demo.
+export interface DemoTick extends LiveMetrics {
+  t:            number;   // seconds into the reel
+  segment:      string;   // e.g. 'DESK WORK'
+  segment_note: string;
+  source_clip:  string;
+}
+
+export interface DemoTimeline {
+  duration:            number;
+  process_fps:         number;
+  calibration_seconds: number;
+  segments: { title: string; note: string; clip: string; duration: number }[];
+  frames:   DemoTick[];
+}
+
 export interface Session {
   id:             string;
   classroom_id:   string;
@@ -56,6 +73,41 @@ export interface ClassroomSummary {
   classroom_name: string;
   avg_engagement: number;
   sessions_today: number;
+}
+
+// ── Per-frame annotation (offline: research annotator labels sampled frames) ──
+export type AnnotationLabel = 'on_board' | 'desk_work' | 'off_board' | 'not_visible';
+
+export interface AnnotationRow {
+  frame_idx: number;
+  student_id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label: AnnotationLabel | '';
+  row: number | null;
+  box_idx: number | null;
+}
+
+export interface AnnotationFrameRef {
+  frame_idx: number;
+  filename: string;
+}
+
+export interface AnnotationJobSummary {
+  id: string;
+  frames: number;
+  rows: number;
+  labeled: number;
+}
+
+export interface AnnotationJob {
+  id: string;
+  rows: AnnotationRow[];
+  frames: AnnotationFrameRef[];
+  frame_width: number;
+  frame_height: number;
 }
 
 // ── Model feedback (offline: teacher rates a recorded lesson) ────────────────

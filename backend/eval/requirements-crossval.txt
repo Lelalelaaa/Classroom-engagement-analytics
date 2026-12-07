@@ -1,0 +1,10 @@
+# Posture cross-validation (eval/posture_crossval.py) — offline only, NOT for the
+# server image. Install on top of requirements.txt:
+#     pip install -r requirements.txt -r eval/requirements-crossval.txt
+#
+# Pulls in PyTorch (~250 MB CPU wheel on Windows). Not needed for
+# --backend mediapipe, which uses the mediapipe already in requirements.txt.
+#
+# Licence: Ultralytics is AGPL-3.0. Fine for an offline research script; do not
+# import it into the served app without checking that against your licence.
+ultralytics>=8.3.0

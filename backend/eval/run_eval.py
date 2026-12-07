@@ -25,6 +25,7 @@ import json
 import os
 import statistics
 import sys
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Optional
 
@@ -239,26 +240,34 @@ def _best_match(det, truths, claimed):
 # ── Stage 2: scoring ──────────────────────────────────────────────────────────
 
 def score(cache_path: str, config: AttentionConfig, calibrate: str,
-          calibration_seconds: float) -> dict:
+          calibration_seconds: float,
+          seat_references: Optional[dict[str, HeadPose]] = None) -> dict:
     records = [Record.from_json(line) for line in open(cache_path, encoding="utf-8")]
-    return score_records(records, config, calibrate, calibration_seconds)
+    return score_records(records, config, calibrate, calibration_seconds, seat_references)
 
 
 def score_records(records: list["Record"], config: AttentionConfig, calibrate: str,
-                  calibration_seconds: float) -> dict:
+                  calibration_seconds: float,
+                  seat_references: Optional[dict[str, HeadPose]] = None) -> dict:
     """`score` on already-loaded records, so a sweep replays one parsed cache."""
     records = sorted(records, key=lambda r: (r.frame_idx, r.track_id if r.track_id is not None else -1))
 
     engine = AttentionEngine(config)
     scorer = Scorer()
 
-    if calibrate == "oracle":
+    if seat_references:
+        _apply_seat_references(engine, records, seat_references)
+        calibration_end = None
+        mode = "shared-references"
+    elif calibrate == "oracle":
         _apply_oracle_references(engine, records)
         calibration_end = None
+        mode = "oracle"
     else:
         first_t = records[0].t if records else 0.0
         engine.start_calibration(first_t)
         calibration_end = first_t + calibration_seconds
+        mode = "video-start"
 
     for record in records:
         if not record.detected or record.track_id is None:
@@ -284,7 +293,7 @@ def score_records(records: list["Record"], config: AttentionConfig, calibrate: s
             )
 
     report = scorer.report()
-    report["calibration"] = calibrate
+    report["calibration"] = mode
     report["config"] = config.__dict__
     return report
 
@@ -314,6 +323,51 @@ def _apply_oracle_references(engine: AttentionEngine, records: list[Record]) -> 
             pitch=statistics.median([p for _, p in samples]),
             roll=0.0,
         )
+
+
+def load_seat_references(cache_path: str, label: str = "on_board") -> dict[str, "HeadPose"]:
+    """
+    Per-seat reference pose from another cache's labelled samples.
+
+    A clip that starts mid-lesson has no "everyone look at the board" window,
+    so `video-start` calibration would freeze a desk-work or off-task pose as
+    the reference. If the camera and seating are unchanged, the references can
+    be taken from a clip of the same session that does contain a board-looking
+    stretch, which is also what the live system does: calibrate once, then run.
+    """
+    samples: dict[str, list[tuple[float, float]]] = {}
+    for line in open(cache_path, encoding="utf-8"):
+        record = Record.from_json(line)
+        if record.detected and record.pose is not None and record.student_id and record.truth == label:
+            samples.setdefault(record.student_id, []).append((record.pose[0], record.pose[1]))
+
+    references = {}
+    for seat, poses in samples.items():
+        if len(poses) < 3:
+            continue
+        references[seat] = HeadPose(
+            yaw=statistics.median([yaw for yaw, _ in poses]),
+            pitch=statistics.median([pitch for _, pitch in poses]),
+            roll=0.0,
+        )
+    return references
+
+
+def _apply_seat_references(engine: AttentionEngine, records: list["Record"],
+                           references: dict[str, "HeadPose"]) -> None:
+    """Attach a shared per-seat reference to each track, by its labelled seat."""
+    from app.pipeline.engagement_engine import StudentAttention
+
+    seats: dict[int, Counter] = defaultdict(Counter)
+    for record in records:
+        if record.detected and record.track_id is not None and record.student_id:
+            seats[record.track_id][record.student_id] += 1
+
+    for track_id, counts in seats.items():
+        seat = counts.most_common(1)[0][0]
+        if seat in references:
+            student = engine.students.setdefault(track_id, StudentAttention(track_id=track_id))
+            student.reference = references[seat]
 
 
 def load_config(path: Optional[str]) -> AttentionConfig:
@@ -347,6 +401,11 @@ def main() -> int:
     parser.add_argument("--face-detector", choices=("scrfd", "yunet"), default=None,
                         help="override FACE_DETECTOR_BACKEND")
     parser.add_argument("--calibrate", choices=("video-start", "oracle"), default="video-start")
+    parser.add_argument("--references-from",
+                        help="cache from another clip of the same session; takes per-seat "
+                             "references from its on_board frames (overrides --calibrate)")
+    parser.add_argument("--reference-label", default="on_board",
+                        help="label used to derive references (default: on_board)")
     parser.add_argument("--out", help="write the JSON report here")
     args = parser.parse_args()
 
@@ -365,7 +424,13 @@ def main() -> int:
         )
 
     config = load_config(args.config)
-    report = score(cache, config, args.calibrate, config.calibration_seconds)
+    seat_references = None
+    if args.references_from:
+        seat_references = load_seat_references(args.references_from, args.reference_label)
+        if not seat_references:
+            raise SystemExit(f"no {args.reference_label!r} samples in {args.references_from}")
+        print(f"[score] {len(seat_references)} per-seat references from {args.references_from}")
+    report = score(cache, config, args.calibrate, config.calibration_seconds, seat_references)
 
     text = json.dumps(report, indent=2)
     if args.out:

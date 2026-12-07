@@ -39,12 +39,19 @@ SEARCH_GRID: dict[str, list[float]] = {
 TUNED_FIELDS: tuple[str, ...] = tuple(SEARCH_GRID)
 
 
-def candidate_configs(base: AttentionConfig) -> Iterator[AttentionConfig]:
-    """Every grid combination, minus the ones that break the enter<exit invariant."""
-    keys = list(SEARCH_GRID)
+def candidate_configs(base: AttentionConfig, fields=None) -> Iterator[AttentionConfig]:
+    """Every grid combination, minus the ones that break the enter<exit invariant.
+
+    `fields` restricts the grid to a subset, for a fitter whose objective only
+    reads some of them (per-frame scoring ignores desk_work_weight and
+    on_task_floor, which act on windowed ratios).
+    """
+    keys = list(fields or SEARCH_GRID)
     for combo in itertools.product(*(SEARCH_GRID[k] for k in keys)):
         overrides = dict(zip(keys, combo))
-        if overrides["yaw_exit_deg"] <= overrides["yaw_enter_deg"]:
+        enter = overrides.get("yaw_enter_deg")
+        exit_ = overrides.get("yaw_exit_deg")
+        if enter is not None and exit_ is not None and exit_ <= enter:
             continue
         yield replace(base, **overrides)
 

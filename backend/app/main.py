@@ -7,7 +7,7 @@ from fastapi.responses import RedirectResponse
 from contextlib import asynccontextmanager
 
 from .config import settings
-from .api.routes import sessions, classrooms, analytics, feedback
+from .api.routes import sessions, classrooms, analytics, feedback, annotation_jobs
 from .api.websocket import video_receiver, dashboard_push
 from .services.redis_service import init_redis, close_redis
 from .services.metric_writer import periodic_metric_writer
@@ -51,6 +51,7 @@ app.include_router(sessions.router,   prefix="/api/sessions",   tags=["Sessions"
 app.include_router(classrooms.router, prefix="/api/classrooms", tags=["Classrooms"])
 app.include_router(analytics.router,  prefix="/api/analytics",  tags=["Analytics"])
 app.include_router(feedback.router,   prefix="/api/eval",       tags=["Eval"])
+app.include_router(annotation_jobs.router, prefix="/api/eval",  tags=["Eval"])
 
 # WebSocket routers
 app.include_router(video_receiver.router)

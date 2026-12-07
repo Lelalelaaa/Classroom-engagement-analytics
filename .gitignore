@@ -32,12 +32,14 @@ Thumbs.db
 # Model weights (downloaded, not vendored)
 backend/models/**/*.onnx
 backend/models/**/*.pt
+backend/models/**/*.task
 backend/models/scb5/
 backend/models/rtmpose/
 backend/app/pipeline/weights/*.onnx
 backend/app/pipeline/*.task
 
 # Consented classroom recordings — offline validation only, never committed
+frontend/public/annotation/
 backend/recordings/
 backend/annotations/
 backend/eval/out/
@@ -55,3 +57,10 @@ backend/*.db-journal
 # from within backend/), on top of the repo-root patterns above.
 backend/.venv/
 backend/venv/
+
+# Local downloads and installers — never part of the project
+*.exe
+*.msi
+*.torrent
+/download.svg
+backend/package-lock.json
